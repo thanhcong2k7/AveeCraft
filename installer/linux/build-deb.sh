@@ -80,9 +80,33 @@ IMGUI_OPT=""
 if [ -f "/usr/lib/aveecraft/libimgui-java64.so" ]; then
   IMGUI_OPT="-Dimgui.library.path=/usr/lib/aveecraft"
 fi
+
+if [ -n "${AVEECRAFT_JAVA_OPTS:-}" ]; then
+  # shellcheck disable=SC2086
+  exec "$JAVA_BIN" \
+    $AVEECRAFT_JAVA_OPTS \
+    $IMGUI_OPT \
+    -Djpackage.app-path=/usr/bin/aveecraft \
+    -cp "/usr/share/aveecraft/lib/*" \
+    com.daaw.avee.editor.AveeEditorApp "$@"
+fi
+
+MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 2097152)"
+MEM_MB=$((MEM_KB / 1024))
+MAX_CAP=2048
+case "$(uname -m 2>/dev/null || echo x86_64)" in
+  arm*|i?86) MAX_CAP=1024 ;;
+esac
+MAX_MB=$((MEM_MB * 55 / 100))
+[ "$MAX_MB" -gt "$MAX_CAP" ] && MAX_MB="$MAX_CAP"
+[ "$MAX_MB" -lt 256 ] && MAX_MB=256
+MIN_MB=$((MAX_MB / 2))
+[ "$MIN_MB" -gt 256 ] && MIN_MB=256
+[ "$MIN_MB" -lt 64 ] && MIN_MB=64
+
 exec "$JAVA_BIN" \
-  -Xms256m \
-  -Xmx2048m \
+  "-Xms${MIN_MB}m" \
+  "-Xmx${MAX_MB}m" \
   $IMGUI_OPT \
   -Djpackage.app-path=/usr/bin/aveecraft \
   -cp "/usr/share/aveecraft/lib/*" \
@@ -116,11 +140,11 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Maintainer: AveeCraft <noreply@github.com>
 Installed-Size: ${INSTALLED_KB}
-Depends: openjdk-21-jre | temurin-21-jre | zulu21-jre | java21-runtime, ffmpeg, libgl1, libx11-6, libxrandr2, libxinerama1, libxcursor1, libxi6, libasound2t64 | libasound2
+Depends: openjdk-17-jre | openjdk-21-jre | temurin-17-jre | temurin-21-jre | bellsoft-java17-runtime | bellsoft-java21-runtime | java17-runtime | java21-runtime, ffmpeg, libgl1, libx11-6, libxrandr2, libxinerama1, libxcursor1, libxi6, libasound2t64 | libasound2
 Recommends: zenity | kdialog
 Description: AveeCraft Desktop Audio Visualizer Editor & GPU Video Exporter
  Audio-reactive visualizer editor, live OpenGL preview, headless render server,
- and FFmpeg video exporter (uses system Java 21 runtime and system FFmpeg).
+ and FFmpeg video exporter (uses system Java 17+ runtime and system FFmpeg).
 EOF
 chmod 0644 "${PKG_ROOT}/DEBIAN/control"
 
