@@ -23,7 +23,16 @@ def imguiVersion = '1.87.7'
 def detectedOs = OperatingSystem.current().isWindows() ? 'windows'
         : (OperatingSystem.current().isMacOsX() ? 'macos' : 'linux')
 def targetOs = (findProperty('targetOs') ?: detectedOs).toString().toLowerCase(Locale.ROOT)
-def lwjglNatives = "natives-${targetOs}"
+def hostArchRaw = System.getProperty('os.arch', 'amd64').toLowerCase(Locale.ROOT)
+def defaultArch = (hostArchRaw == 'aarch64' || hostArchRaw == 'arm64') ? 'arm64'
+        : (hostArchRaw.startsWith('arm') ? 'arm32' : 'x64')
+def targetArchRaw = (findProperty('targetArch') ?: defaultArch).toString().toLowerCase(Locale.ROOT)
+def targetArch = (targetArchRaw == 'aarch64' || targetArchRaw == 'arm64') ? 'arm64'
+        : ((targetArchRaw == 'armhf' || targetArchRaw == 'arm32' || targetArchRaw == 'arm') ? 'arm32' : 'x64')
+def lwjglNatives = (targetOs == 'linux' && (targetArch == 'arm64' || targetArch == 'arm32'))
+        ? "natives-linux-${targetArch}"
+        : "natives-${targetOs}"
+def skipImGuiNatives = findProperty('skipImGuiNatives')?.toString()?.toBoolean() ?: false
 
 dependencies {
     implementation "org.lwjgl:lwjgl:${lwjglVersion}"
@@ -37,7 +46,9 @@ dependencies {
     runtimeOnly "org.lwjgl:lwjgl-tinyfd:${lwjglVersion}:${lwjglNatives}"
 
     implementation "io.github.spair:imgui-java-app:${imguiVersion}"
-    runtimeOnly "io.github.spair:imgui-java-natives-${targetOs}:${imguiVersion}"
+    if (!skipImGuiNatives) {
+        runtimeOnly "io.github.spair:imgui-java-natives-${targetOs}:${imguiVersion}"
+    }
 
     implementation "org.json:json:20240303"
 }

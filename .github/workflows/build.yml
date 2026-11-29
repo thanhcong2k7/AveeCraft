@@ -12,14 +12,138 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build (${{ matrix.os_label }})
+  build-imgui-natives:
+    name: Build Linux ImGui Natives (Ubuntu 20.04)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache compiled ImGui natives (Ubuntu 20.04 / GLIBC <= 2.31)
+        id: imgui-cache
+        uses: actions/cache@v4
+        with:
+          path: build/imgui-natives
+          key: imgui-natives-v1.87.7-ubuntu20.04-${{ hashFiles('installer/linux/build-imgui-native.sh') }}
+
+      - name: Set up JDK 21 for JNI source generation
+        if: steps.imgui-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Prepare imgui-java JNI sources and cross-compile in Ubuntu 20.04
+        if: steps.imgui-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          chmod +x installer/linux/build-imgui-native.sh
+          mkdir -p build/imgui-jni build/imgui-natives
+          ./installer/linux/build-imgui-native.sh all build/imgui-natives --prepare-only build/imgui-jni
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "$PWD/installer/linux:/work/scripts:ro" \
+            -v "$PWD/build/imgui-jni:/work/jni:ro" \
+            -v "$PWD/build/imgui-natives:/work/out" \
+            ubuntu:20.04 bash -c '
+              set -euo pipefail
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+                g++ gcc g++-aarch64-linux-gnu g++-arm-linux-gnueabihf binutils >/dev/null
+              /work/scripts/build-imgui-native.sh all /work/out --jni-dir /work/jni --max-glibc 2.31
+              chown -R "${HOST_UID}:${HOST_GID}" /work/out
+            '
+          rm -rf build/imgui-jni
+
+      - name: Upload Linux ImGui native artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: imgui-linux-natives
+          path: build/imgui-natives
+
+  build-deb:
+    name: Build Debian .deb (${{ matrix.deb_arch }})
+    needs: build-imgui-natives
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - deb_arch: amd64
+            target_arch: x64
+          - deb_arch: arm64
+            target_arch: arm64
+          - deb_arch: armhf
+            target_arch: armhf
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-deb-${{ matrix.deb_arch }}-${{ hashFiles('build.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-deb-${{ matrix.deb_arch }}-
+            gradle-Linux-
+
+      - name: Download Ubuntu 20.04 ImGui natives
+        uses: actions/download-artifact@v4
+        with:
+          name: imgui-linux-natives
+          path: build/imgui-natives
+
+      - name: Grant execute permission
+        run: chmod +x gradlew installer/linux/build-deb.sh
+
+      - name: Compile and stage Java + LWJGL (${{ matrix.target_arch }}) without FFmpeg/JRE
+        run: ./gradlew --no-daemon -PtargetOs=linux -PtargetArch=${{ matrix.target_arch }} -PskipImGuiNatives=true ${{ github.ref_type == 'tag' && format('"-PappVersion={0}"', github.ref_name) || '' }} compileJava stagePackageInput
+
+      - name: Build lightweight .deb (${{ matrix.deb_arch }}, xz, APT dependencies)
+        shell: bash
+        run: |
+          if ! command -v fakeroot >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y fakeroot
+          fi
+          DEB_VER="1.0.0"
+          if [ "${{ github.ref_type }}" = "tag" ] && [ -n "${{ github.ref_name }}" ]; then
+            DEB_VER="${{ github.ref_name }}"
+          fi
+          ./installer/linux/build-deb.sh \
+            "${{ matrix.deb_arch }}" \
+            "${DEB_VER}" \
+            "build/package-input" \
+            "build/imgui-natives/${{ matrix.deb_arch }}/libimgui-java64.so" \
+            "build/release/AveeCraft-linux-${{ matrix.deb_arch }}.deb"
+          dpkg-deb --info "build/release/AveeCraft-linux-${{ matrix.deb_arch }}.deb"
+          dpkg-deb --contents "build/release/AveeCraft-linux-${{ matrix.deb_arch }}.deb"
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AveeCraft-deb-${{ matrix.deb_arch }}
+          path: build/release/*.deb
+
+  build-standalone:
+    name: Build Standalone (${{ matrix.os_label }})
+    needs: build-imgui-natives
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          - runner: ubuntu-22.04
             os_label: linux-x64
             target_os: linux
           - runner: windows-latest
@@ -46,14 +170,32 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
+      - name: Download Ubuntu 20.04 ImGui natives (Linux)
+        if: matrix.target_os == 'linux'
+        uses: actions/download-artifact@v4
+        with:
+          name: imgui-linux-natives
+          path: build/imgui-natives
+
       - name: Grant execute permission for gradlew
         if: runner.os != 'Windows'
         run: chmod +x gradlew
 
       - name: Compile and stage dependencies
-        run: ./gradlew --no-daemon -PtargetOs=${{ matrix.target_os }} ${{ github.ref_type == 'tag' && format('"-PappVersion={0}"', github.ref_name) || '' }} compileJava stagePackageInput generateWindowsIcon
+        run: |
+          EXTRA_FLAGS=""
+          if [ "${{ matrix.target_os }}" = "linux" ]; then
+            EXTRA_FLAGS="-PskipImGuiNatives=true"
+          fi
+          ./gradlew --no-daemon -PtargetOs=${{ matrix.target_os }} ${EXTRA_FLAGS} ${{ github.ref_type == 'tag' && format('"-PappVersion={0}"', github.ref_name) || '' }} compileJava stagePackageInput generateWindowsIcon
+          if [ "${{ matrix.target_os }}" = "linux" ]; then
+            mkdir -p build/package-input/native
+            cp build/imgui-natives/amd64/libimgui-java64.so build/package-input/native/libimgui-java64.so
+            chmod 0755 build/package-input/native/libimgui-java64.so
+          fi
+        shell: bash
 
-      - name: Download & bundle FFmpeg & FFprobe
+      - name: Download & bundle FFmpeg & FFprobe (portable archives)
         shell: bash
         run: |
           mkdir -p build/package-input/ffmpeg build/tmp-ffmpeg
@@ -77,8 +219,10 @@ jobs:
           mkdir -p build/jpackage
           if [ "${{ matrix.target_os }}" = "windows" ]; then
             ICON_PATH="build/icon/aveecraft.ico"
+            EXTRA_JAVA_OPTS=()
           else
             ICON_PATH="src/main/resources/drawable/aveecraft.png"
+            EXTRA_JAVA_OPTS=(--java-options '-Dimgui.library.path=$APPDIR/native')
           fi
           jpackage \
             --type app-image \
@@ -93,6 +237,7 @@ jobs:
             --add-modules java.base,java.desktop,java.logging,java.management,java.naming,java.sql,java.xml,jdk.unsupported \
             --java-options "-Xms256m" \
             --java-options "-Xmx2048m" \
+            "${EXTRA_JAVA_OPTS[@]}" \
             --dest build/jpackage
 
       - name: Package Portable Standalone archive
@@ -111,27 +256,6 @@ jobs:
                      "build/staging/AveeCraft-${{ matrix.os_label }}-standalone/lib/app/ffmpeg/ffprobe"
             tar -czf "build/release/AveeCraft-${{ matrix.os_label }}-standalone.tar.gz" -C build/staging "AveeCraft-${{ matrix.os_label }}-standalone"
           fi
-
-      - name: Build Linux .deb installer
-        if: matrix.target_os == 'linux'
-        shell: bash
-        run: |
-          if ! command -v fakeroot >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y fakeroot
-          fi
-          rm -rf build/installer && mkdir -p build/installer build/release
-          jpackage \
-            --type deb \
-            --app-image build/jpackage/AveeCraft \
-            --name AveeCraft \
-            --app-version "1.0.0" \
-            --vendor "AveeCraft" \
-            --description "AveeCraft — Desktop Audio Visualizer Editor & GPU Video Exporter" \
-            --icon "src/main/resources/drawable/aveecraft.png" \
-            --linux-shortcut \
-            --linux-menu-group "AudioVideo" \
-            --dest build/installer
-          mv build/installer/*.deb "build/release/AveeCraft-linux-amd64.deb"
 
       - name: Build Windows Setup (.exe) via Inno Setup
         if: matrix.target_os == 'windows'
@@ -155,11 +279,11 @@ jobs:
           & $iscc "/DAppVersion=1.0.0" "/DAppSourceDir=$srcDir" "/DAppIcon=$iconPath" "/DOutputDir=$outDir" "installer\windows\AveeCraft.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: List & upload release artifacts
+      - name: List & upload standalone artifacts
         shell: bash
         run: ls -lh build/release
 
-      - name: Upload artifacts
+      - name: Upload standalone artifacts
         uses: actions/upload-artifact@v4
         with:
           name: AveeCraft-${{ matrix.os_label }}
@@ -167,11 +291,10 @@ jobs:
             build/release/*.zip
             build/release/*.tar.gz
             build/release/*.exe
-            build/release/*.deb
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [ build-deb, build-standalone ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -180,6 +303,9 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Remove internal imgui-natives helper directory
+        run: rm -rf dist/amd64 dist/arm64 dist/armhf
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2

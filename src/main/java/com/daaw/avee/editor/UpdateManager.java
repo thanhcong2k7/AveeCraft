@@ -545,10 +545,18 @@ public class UpdateManager {
                 exactName = "AveeCraft-windows-x64-standalone.zip";
                 fallbackExt = ".zip";
                 break;
-            case LINUX_DEB:
-                exactName = "AveeCraft-linux-amd64.deb";
+            case LINUX_DEB: {
+                String arch = System.getProperty("os.arch", "amd64").toLowerCase(Locale.ROOT);
+                if (arch.equals("aarch64") || arch.equals("arm64")) {
+                    exactName = "AveeCraft-linux-arm64.deb";
+                } else if (arch.startsWith("arm")) {
+                    exactName = "AveeCraft-linux-armhf.deb";
+                } else {
+                    exactName = "AveeCraft-linux-amd64.deb";
+                }
                 fallbackExt = ".deb";
                 break;
+            }
             case LINUX_PORTABLE:
                 exactName = "AveeCraft-linux-x64-standalone.tar.gz";
                 fallbackExt = ".tar.gz";
