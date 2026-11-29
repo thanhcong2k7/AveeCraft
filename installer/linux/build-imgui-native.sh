@@ -66,10 +66,23 @@ prepare_jni_sources() {
     echo "==> Cloning SpaiR/imgui-java v${IMGUI_VERSION} (non-recursive shallow submodules)"
     git clone --depth 1 --branch "v${IMGUI_VERSION}" https://github.com/SpaiR/imgui-java.git "${work_clone}"
     git -C "${work_clone}" submodule update --init --depth 1
-    echo "==> Generating JNI C++ sources via Gradle :imgui-binding:generateLibs"
+
+    # Skip host ant + gcc compilation/packing; we cross-compile inside Ubuntu 20.04 instead.
+    local gen_groovy="${work_clone}/buildSrc/src/main/groovy/tool/generator/GenerateLibs.groovy"
+    if ! grep -q 'new AntScriptGenerator().generate(buildConfig, buildTargets)' "${gen_groovy}"; then
+        echo "Expected AntScriptGenerator line not found in ${gen_groovy}" >&2
+        exit 1
+    fi
+    sed -i '/new AntScriptGenerator().generate(buildConfig, buildTargets)/a\        return' "${gen_groovy}"
+
+    echo "==> Generating JNI C++ sources via Gradle :imgui-binding:generateLibs (prepare only)"
     (cd "${work_clone}" && chmod +x gradlew && ./gradlew --no-daemon :imgui-binding:generateLibs -Denvs=linux -Dlocal)
     mkdir -p "${dest_jni}"
     cp -a "${work_clone}/imgui-binding/build/jni/." "${dest_jni}/"
+    if [ ! -d "${dest_jni}/jni-headers/linux" ]; then
+        echo "Failed to populate ${dest_jni}/jni-headers/linux" >&2
+        exit 1
+    fi
 }
 
 if [ -n "${PREPARE_ONLY_DIR}" ]; then
