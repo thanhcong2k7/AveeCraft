@@ -1,0 +1,1423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Avee Player — Headless Render Server</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel-2: #1f2630;
+    --border: #2c3543;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --accent-2: #3fb950;
+    --warn: #d29922;
+    --err: #f85149;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif;
+    line-height: 1.45;
+  }
+  .wrap {
+    max-width: 1460px;
+    margin: 0 auto;
+    padding: 20px 16px 48px;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 18px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  h1 {
+    margin: 0;
+    font-size: 1.35rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-top: 2px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent-2);
+    display: inline-block;
+  }
+  .dot.busy { background: var(--warn); }
+  .dot.offline { background: var(--err); }
+  .grid {
+    display: grid;
+    grid-template-columns: 1.0fr 0.9fr 1.05fr;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 1120px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 1.02rem;
+    font-weight: 600;
+  }
+  .drop {
+    border: 1.5px dashed var(--border);
+    background: var(--panel-2);
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .drop.over {
+    border-color: var(--accent);
+    background: #1b283a;
+  }
+  .drop-info { min-width: 0; }
+  .drop-title { font-size: 0.9rem; font-weight: 600; }
+  .drop-file {
+    font-size: 0.8rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 320px;
+  }
+  input[type="file"] { display: none; }
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    padding: 7px 12px;
+    border-radius: 7px;
+    font-size: 0.85rem;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .btn:hover { border-color: #4b586d; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary {
+    background: #1f6feb;
+    border-color: #388bfd;
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn-primary:hover { background: #2c7bf0; }
+  .btn-danger {
+    background: #3b191d;
+    border-color: #7d2c32;
+    color: #ffb3b0;
+  }
+  .btn-success {
+    background: #1b4721;
+    border-color: #2ea043;
+    color: #aff5b4;
+  }
+  .btn-sm { padding: 4px 9px; font-size: 0.78rem; }
+  .presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0 12px;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 520px) {
+    .form-grid { grid-template-columns: 1fr; }
+  }
+  label.field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  label.field input, label.field select {
+    width: 100%;
+    padding: 7px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.86rem;
+  }
+  .checks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 12px 0;
+  }
+  label.chk {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.83rem;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .progress-wrap {
+    margin-top: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    height: 10px;
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #1f6feb, #58a6ff);
+    transition: width 0.2s ease;
+  }
+  .progress-bar.done { background: var(--accent-2); }
+  .progress-bar.fail { background: var(--err); }
+  .job {
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+  .job-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .job-title {
+    font-weight: 600;
+    font-size: 0.9rem;
+    word-break: break-word;
+  }
+  .job-meta {
+    font-size: 0.78rem;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+  .badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .b-queued { color: #79c0ff; border-color: #1f6feb; }
+  .b-rendering, .b-preparing, .b-loading_resources, .b-finalizing { color: #e3b341; border-color: #9e6a03; }
+  .b-completed { color: #56d364; border-color: #2ea043; }
+  .b-failed { color: #ffa198; border-color: #da3633; }
+  .b-cancelled { color: var(--muted); }
+  .job-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 9px;
+  }
+  .err-msg {
+    margin-top: 6px;
+    font-size: 0.78rem;
+    color: #ffa198;
+    background: #2c1416;
+    border: 1px solid #5c2227;
+    border-radius: 6px;
+    padding: 6px 8px;
+    white-space: pre-wrap;
+  }
+  details {
+    margin-top: 16px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 16px;
+  }
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  pre {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 10px;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    color: #c9d1d9;
+  }
+  video.preview {
+    width: 100%;
+    max-height: 260px;
+    margin-top: 8px;
+    border-radius: 6px;
+    background: #000;
+  }
+  .fs-roots {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .fs-bar {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .fs-bar input {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.83rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .fs-box {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    border-radius: 8px;
+    max-height: 560px;
+    min-height: 260px;
+    overflow-y: auto;
+  }
+  .fs-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-bottom: 1px solid #1d242e;
+    font-size: 0.83rem;
+  }
+  .fs-row:last-child { border-bottom: none; }
+  .fs-row.dir { cursor: pointer; }
+  .fs-row.dir:hover { background: var(--panel-2); }
+  .fs-main {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+  .fs-tag {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .fs-tag.folder { color: #79c0ff; border-color: #1f6feb; }
+  .fs-tag.viz { color: #d2a8ff; border-color: #8957e5; }
+  .fs-tag.audio { color: #56d364; border-color: #2ea043; }
+  .fs-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fs-size {
+    color: var(--muted);
+    font-size: 0.74rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .fs-acts {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .fs-row:hover { background: #18202a; }
+  .fs-more-btn {
+    opacity: 0;
+    pointer-events: none;
+    padding: 2px 7px;
+    font-size: 0.95rem;
+    line-height: 1.2;
+    font-weight: 700;
+    transition: opacity 0.12s ease;
+  }
+  .fs-row:hover .fs-more-btn,
+  .fs-row:focus-within .fs-more-btn,
+  .fs-row.menu-open .fs-more-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  @media (hover: none) {
+    .fs-row .fs-more-btn {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+  .fs-box.drag-over {
+    border-color: var(--accent);
+    background: #141d29;
+  }
+  .fs-menu {
+    position: fixed;
+    z-index: 1000;
+    min-width: 158px;
+    background: var(--panel-2);
+    border: 1px solid #3c485c;
+    border-radius: 8px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.55);
+    padding: 4px;
+    display: none;
+  }
+  .fs-menu button,
+  .fs-menu a {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    color: var(--text);
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-size: 0.82rem;
+    cursor: pointer;
+    display: block;
+    text-decoration: none;
+    font-family: inherit;
+  }
+  .fs-menu button:hover,
+  .fs-menu a:hover {
+    background: #2b3545;
+  }
+  .fs-menu .danger {
+    color: #ffa198;
+  }
+  .fs-menu .danger:hover {
+    background: #3b191d;
+  }
+  .fs-modal-bg {
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    background: rgba(0, 0, 0, 0.65);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .fs-modal {
+    width: 100%;
+    max-width: 440px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.65);
+  }
+  .fs-modal h3 {
+    margin: 0 0 8px;
+    font-size: 1rem;
+  }
+  .fs-modal input {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.86rem;
+    margin-top: 8px;
+  }
+  .fs-modal-acts {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .warn-banner {
+    margin-bottom: 8px;
+    font-size: 0.78rem;
+    color: #f0c674;
+    background: #2b2111;
+    border: 1px solid #6b4e1b;
+    border-radius: 6px;
+    padding: 7px 9px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Avee Player — Headless Render Server</h1>
+      <div class="sub" id="deviceLine">Connecting to device...</div>
+    </div>
+    <div class="pill">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">Checking...</span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>New Render Job</h2>
+      <form id="renderForm">
+        <div class="drop" id="vizDrop">
+          <div class="drop-info">
+            <div class="drop-title">Visualizer Template (.viz / .json)</div>
+            <div class="drop-file" id="vizName">Optional if using device's current template</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-shrink:0;">
+            <button type="button" class="btn btn-sm" id="clearVizBtn" onclick="clearSelection('viz')" style="display:none;">Clear</button>
+            <label class="btn">
+              Choose .viz
+              <input type="file" id="vizFile" accept=".viz,.json,.txt,.zip">
+            </label>
+          </div>
+        </div>
+
+        <div class="drop" id="audioDrop">
+          <div class="drop-info">
+            <div class="drop-title">Audio Track (.mp3 / .wav / .flac / .ogg / .m4a) *</div>
+            <div class="drop-file" id="audioName">No file selected</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-shrink:0;">
+            <button type="button" class="btn btn-sm" id="clearAudioBtn" onclick="clearSelection('audio')" style="display:none;">Clear</button>
+            <label class="btn">
+              Choose Audio
+              <input type="file" id="audioFile" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus">
+            </label>
+          </div>
+        </div>
+
+        <div class="presets">
+          <button type="button" class="btn btn-sm" onclick="applyPreset(1920,1080,60,18)">1080p 60fps</button>
+          <button type="button" class="btn btn-sm" onclick="applyPreset(1920,1080,30,12)">1080p 30fps</button>
+          <button type="button" class="btn btn-sm" onclick="applyPreset(1280,720,60,12)">720p 60fps</button>
+          <button type="button" class="btn btn-sm" onclick="applyPreset(1280,720,30,7.5)">720p 30fps</button>
+          <button type="button" class="btn btn-sm" onclick="applyPreset(1080,1920,30,12)">Vertical 1080x1920</button>
+          <button type="button" class="btn btn-sm" onclick="applyPreset(854,480,30,4)">480p 30fps</button>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            Width (px)
+            <input type="number" id="width" min="16" max="8192" value="1920">
+          </label>
+          <label class="field">
+            Height (px)
+            <input type="number" id="height" min="16" max="8192" value="1080">
+          </label>
+          <label class="field">
+            FPS
+            <input type="number" id="fps" min="1" max="120" value="30">
+          </label>
+          <label class="field">
+            Video Bitrate (Mbps)
+            <input type="number" id="videoBitrateMbps" step="0.5" min="0.5" max="90" value="12">
+          </label>
+          <label class="field">
+            Video Codec
+            <select id="videoCodecIndex"></select>
+          </label>
+          <label class="field">
+            Codec Profile
+            <select id="videoCodecProfile">
+              <option value="0">Baseline</option>
+              <option value="1">Main</option>
+            </select>
+          </label>
+          <label class="field">
+            Audio Bitrate (kbps)
+            <input type="number" id="audioBitrateKbps" step="32" min="32" max="512" value="320">
+          </label>
+          <label class="field">
+            Audio Channels
+            <select id="audioChannels">
+              <option value="2" selected>Stereo (2)</option>
+              <option value="1">Mono (1)</option>
+            </select>
+          </label>
+          <label class="field">
+            Start Time (sec)
+            <input type="number" id="startSec" step="0.1" min="0" value="0">
+          </label>
+          <label class="field">
+            End Time (sec, 0 = full track)
+            <input type="number" id="endSec" step="0.1" min="0" value="0">
+          </label>
+        </div>
+
+        <label class="field" style="margin-top:10px;">
+          Output Filename (optional)
+          <input type="text" id="filename" placeholder="Auto-generated from audio filename">
+        </label>
+
+        <div class="checks">
+          <label class="chk"><input type="checkbox" id="exportAudio" checked> Export Audio</label>
+          <label class="chk"><input type="checkbox" id="mutePlayback" checked> Mute Device Speaker</label>
+          <label class="chk"><input type="checkbox" id="forceCompatibleWh" checked> Align WxH to 16px</label>
+          <label class="chk"><input type="checkbox" id="highQualityBlur"> High Quality Blur</label>
+          <label class="chk"><input type="checkbox" id="hideAppLogo"> Hide App Logo</label>
+        </div>
+
+        <button type="submit" class="btn btn-primary" id="submitBtn" style="width:100%; padding:10px;">
+          Upload &amp; Queue Render
+        </button>
+
+        <div id="uploadBox" style="display:none; margin-top:10px;">
+          <div class="sub" id="uploadLabel">Uploading...</div>
+          <div class="progress-wrap"><div class="progress-bar" id="uploadBar"></div></div>
+        </div>
+        <div id="formErr" class="err-msg" style="display:none;"></div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h2 style="margin:0;">Render Queue</h2>
+        <button class="btn btn-sm" onclick="refreshJobs()">Refresh</button>
+      </div>
+      <div id="jobsList"><div class="sub">No render jobs yet.</div></div>
+    </section>
+
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+        <h2 style="margin:0;">Device File Explorer</h2>
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          <label class="btn btn-sm btn-primary" style="cursor:pointer;">
+            + Upload
+            <input type="file" id="fsUploadFile">
+          </label>
+          <button class="btn btn-sm" onclick="browseDir(fsCurrentPath)">Refresh</button>
+        </div>
+      </div>
+      <div id="fsPermBanner" class="warn-banner" style="display:none;">
+        Storage permission not granted on device. Open Avee Player &rarr; Menu &rarr; <b>Headless Render Server</b> &rarr; <b>Grant Storage Permission</b>.
+      </div>
+      <div class="fs-roots" id="fsRoots"></div>
+      <form class="fs-bar" id="fsPathForm">
+        <input type="text" id="fsPathInput" placeholder="/storage/emulated/0" aria-label="Current directory">
+        <button type="submit" class="btn btn-sm btn-primary">Go</button>
+      </form>
+      <div id="fsUploadBox" style="display:none; margin-bottom:8px;">
+        <div class="sub" id="fsUploadLabel">Uploading file...</div>
+        <div class="progress-wrap"><div class="progress-bar" id="fsUploadBar"></div></div>
+      </div>
+      <div id="fsErr" class="err-msg" style="display:none; margin-bottom:8px;"></div>
+      <div class="fs-box" id="fsList" title="Drop a file here to upload to current folder">
+        <div class="fs-row"><span class="sub">Loading device storage...</span></div>
+      </div>
+    </section>
+  </div>
+
+  <details>
+    <summary>HTTP Protocol / CLI (cURL) Reference</summary>
+    <pre id="curlHelp">curl -F "viz=@template.viz" -F "audio=@song.mp3" -F "width=1920" -F "height=1080" -F "fps=60" http://&lt;device-ip&gt;:8080/api/jobs</pre>
+    <div class="sub">
+      Endpoints: <code>GET /api/info</code>, <code>POST /api/jobs</code> (multipart: <code>viz</code>/<code>vizPath</code>, <code>audio</code>/<code>audioPath</code>), <code>GET /api/jobs</code>,
+      <code>GET /api/jobs/{id}</code>, <code>GET /api/jobs/{id}/download</code>,
+      <code>POST /api/jobs/{id}/cancel</code>, <code>DELETE /api/jobs/{id}</code>,
+      <code>GET /api/fs/list?path=...</code>, <code>GET /api/fs/download?path=...</code>,
+      <code>POST /api/fs/upload?dir=...</code>, <code>POST /api/fs/rename</code>,
+      <code>POST /api/fs/move</code>, <code>POST /api/fs/delete</code>.
+    </div>
+  </details>
+</div>
+
+<div class="fs-menu" id="fsMenu"></div>
+
+<div class="fs-modal-bg" id="fsModalBg">
+  <div class="fs-modal">
+    <h3 id="fsModalTitle">Action</h3>
+    <div class="sub" id="fsModalDesc" style="word-break:break-word; white-space:pre-line;"></div>
+    <div class="fs-roots" id="fsModalRoots" style="margin-top:8px; display:none;"></div>
+    <input type="text" id="fsModalInput" style="display:none;">
+    <div id="fsModalErr" class="err-msg" style="display:none;"></div>
+    <div class="fs-modal-acts">
+      <button type="button" class="btn btn-sm" onclick="closeFsModal()">Cancel</button>
+      <button type="button" class="btn btn-sm btn-primary" id="fsModalConfirmBtn">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const el = id => document.getElementById(id);
+let deviceVizPath = '';
+let deviceAudioPath = '';
+let fsCurrentPath = '';
+let fsEntries = [];
+
+function updateSelectionUi(kind) {
+  if (kind === 'viz') {
+    const f = el('vizFile').files[0];
+    if (f) {
+      el('vizName').textContent = `${f.name} (${fmtBytes(f.size)})`;
+      el('clearVizBtn').style.display = 'inline-flex';
+    } else if (deviceVizPath) {
+      el('vizName').textContent = `Device: ${deviceVizPath}`;
+      el('clearVizBtn').style.display = 'inline-flex';
+    } else {
+      el('vizName').textContent = "Optional if using device's current template";
+      el('clearVizBtn').style.display = 'none';
+    }
+  } else {
+    const f = el('audioFile').files[0];
+    if (f) {
+      el('audioName').textContent = `${f.name} (${fmtBytes(f.size)})`;
+      el('clearAudioBtn').style.display = 'inline-flex';
+    } else if (deviceAudioPath) {
+      el('audioName').textContent = `Device: ${deviceAudioPath}`;
+      el('clearAudioBtn').style.display = 'inline-flex';
+    } else {
+      el('audioName').textContent = 'No file selected';
+      el('clearAudioBtn').style.display = 'none';
+    }
+  }
+}
+
+function clearSelection(kind) {
+  if (kind === 'viz') {
+    deviceVizPath = '';
+    el('vizFile').value = '';
+  } else {
+    deviceAudioPath = '';
+    el('audioFile').value = '';
+  }
+  updateSelectionUi(kind);
+}
+
+function bindDrop(dropId, inputId, kind) {
+  const drop = el(dropId);
+  const input = el(inputId);
+  input.addEventListener('change', () => {
+    if (input.files.length) {
+      if (kind === 'viz') deviceVizPath = '';
+      else deviceAudioPath = '';
+    }
+    updateSelectionUi(kind);
+  });
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault();
+    drop.classList.add('over');
+  }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault();
+    drop.classList.remove('over');
+  }));
+  drop.addEventListener('drop', e => {
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      input.files = e.dataTransfer.files;
+      input.dispatchEvent(new Event('change'));
+    }
+  });
+}
+
+bindDrop('vizDrop', 'vizFile', 'viz');
+bindDrop('audioDrop', 'audioFile', 'audio');
+
+function applyPreset(w, h, fps, mbps) {
+  el('width').value = w;
+  el('height').value = h;
+  el('fps').value = fps;
+  el('videoBitrateMbps').value = mbps;
+}
+
+function fmtBytes(b) {
+  if (!b || b < 0) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toFixed(i === 0 ? 0 : 1)} ${u[i]}`;
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function loadInfo() {
+  try {
+    const r = await fetch('/api/info');
+    const info = await r.json();
+    el('deviceLine').textContent = `${info.device} (Android SDK ${info.sdk}) — Avee ${info.version} — ${location.origin}`;
+    const sel = el('videoCodecIndex');
+    sel.innerHTML = '';
+    (info.codecs || []).forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c.index;
+      opt.textContent = `${c.name} (${c.mime})`;
+      if (c.index === info.defaultCodecIndex) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    const profSel = el('videoCodecProfile');
+    if (info.profiles && info.profiles.length) {
+      profSel.innerHTML = '';
+      info.profiles.forEach((p, idx) => {
+        const opt = document.createElement('option');
+        opt.value = idx;
+        opt.textContent = p;
+        profSel.appendChild(opt);
+      });
+    }
+    el('curlHelp').textContent =
+`# Submit a render job (.viz + audio):
+curl -F "viz=@template.viz" -F "audio=@song.mp3" -F "width=1920" -F "height=1080" -F "fps=30" ${location.origin}/api/jobs
+
+# Poll status:
+curl ${location.origin}/api/jobs/<id>
+
+# Download finished MP4:
+curl -o output.mp4 ${location.origin}/api/jobs/<id>/download`;
+  } catch (e) {
+    el('deviceLine').textContent = 'Device unreachable';
+  }
+}
+
+function renderJobs(data) {
+  const jobs = data.jobs || [];
+  const active = jobs.find(j => !['completed', 'failed', 'cancelled'].includes(j.status));
+  const dot = el('statusDot');
+  const st = el('statusText');
+  dot.className = 'dot' + (active ? ' busy' : '');
+  st.textContent = active ? `Rendering: ${active.stage || active.status} (${active.progressPercent}%)` : `Idle — ${jobs.length} job(s)`;
+
+  const list = el('jobsList');
+  if (!jobs.length) {
+    list.innerHTML = '<div class="sub">No render jobs yet.</div>';
+    return;
+  }
+  const openPreviews = new Set([...document.querySelectorAll('video.preview')].map(v => v.dataset.jobId));
+  list.innerHTML = jobs.map(j => {
+    const pct = Math.max(0, Math.min(100, j.progressPercent || 0));
+    const barCls = j.status === 'completed' ? 'done' : (j.status === 'failed' ? 'fail' : '');
+    const badgeCls = 'b-' + (j.stage || j.status);
+    const frameInfo = j.progressMax > 0 ? ` — Frame ${j.progressValue}/${j.progressMax}` : '';
+    const sizeInfo = j.outputSizeBytes > 0 ? ` — ${fmtBytes(j.outputSizeBytes)}` : '';
+    const errHtml = j.error ? `<div class="err-msg">${esc(j.error)}</div>` : '';
+    const previewHtml = openPreviews.has(j.id) && j.status === 'completed'
+      ? `<video class="preview" data-job-id="${esc(j.id)}" controls src="/api/jobs/${encodeURIComponent(j.id)}/download"></video>`
+      : '';
+    return `
+      <div class="job">
+        <div class="job-head">
+          <div>
+            <div class="job-title">${esc(j.outputName || j.audioName || j.id)}</div>
+            <div class="job-meta">${esc(j.vizName || 'Active Template')} • ${j.width}x${j.height} @ ${j.fps}fps (${j.videoBitrateMbps} Mbps)${frameInfo}${sizeInfo}</div>
+          </div>
+          <span class="badge ${esc(badgeCls)}">${esc(j.stage || j.status)}</span>
+        </div>
+        <div class="progress-wrap"><div class="progress-bar ${barCls}" style="width:${pct}%"></div></div>
+        <div class="job-meta" style="margin-top:5px;">${pct}% • ${esc(j.statusText || '')}</div>
+        ${errHtml}
+        <div class="job-actions">
+          ${j.status === 'completed' ? `<a class="btn btn-sm btn-success" href="/api/jobs/${encodeURIComponent(j.id)}/download" download="${esc(j.outputName || 'export.mp4')}">Download MP4</a>` : ''}
+          ${j.status === 'completed' ? `<button class="btn btn-sm" onclick="togglePreview('${esc(j.id)}')">Preview</button>` : ''}
+          ${['queued','preparing','loading_resources','rendering','finalizing'].includes(j.status) ? `<button class="btn btn-sm btn-danger" onclick="cancelJob('${esc(j.id)}')">Cancel</button>` : ''}
+          ${['completed','failed','cancelled'].includes(j.status) ? `<button class="btn btn-sm" onclick="deleteJob('${esc(j.id)}')">Delete</button>` : ''}
+        </div>
+        ${previewHtml}
+      </div>`;
+  }).join('');
+}
+
+function togglePreview(id) {
+  const existing = document.querySelector(`video.preview[data-job-id="${CSS.escape(id)}"]`);
+  if (existing) { existing.remove(); return; }
+  const cards = [...document.querySelectorAll('.job')];
+  const card = cards.find(c => c.innerHTML.includes(`togglePreview('${id}')`));
+  if (card) {
+    const v = document.createElement('video');
+    v.className = 'preview';
+    v.dataset.jobId = id;
+    v.controls = true;
+    v.src = `/api/jobs/${encodeURIComponent(id)}/download`;
+    card.appendChild(v);
+  }
+}
+
+async function refreshJobs() {
+  try {
+    const r = await fetch('/api/jobs');
+    const data = await r.json();
+    renderJobs(data);
+  } catch (e) {
+    el('statusDot').className = 'dot offline';
+    el('statusText').textContent = 'Disconnected';
+  }
+}
+
+async function cancelJob(id) {
+  await fetch(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+  refreshJobs();
+}
+
+async function deleteJob(id) {
+  await fetch(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  refreshJobs();
+}
+
+el('renderForm').addEventListener('submit', e => {
+  e.preventDefault();
+  el('formErr').style.display = 'none';
+  const audioInput = el('audioFile');
+  if (!audioInput.files.length && !deviceAudioPath) {
+    el('formErr').textContent = 'Please upload an audio file or pick one from Device File Explorer.';
+    el('formErr').style.display = 'block';
+    return;
+  }
+
+  const fd = new FormData();
+  const vizInput = el('vizFile');
+  if (vizInput.files.length) fd.append('viz', vizInput.files[0]);
+  else if (deviceVizPath) fd.append('vizPath', deviceVizPath);
+
+  if (audioInput.files.length) fd.append('audio', audioInput.files[0]);
+  else if (deviceAudioPath) fd.append('audioPath', deviceAudioPath);
+
+  fd.append('width', el('width').value);
+  fd.append('height', el('height').value);
+  fd.append('fps', el('fps').value);
+  fd.append('videoBitrateMbps', el('videoBitrateMbps').value);
+  fd.append('videoCodecIndex', el('videoCodecIndex').value || '0');
+  fd.append('videoCodecProfile', el('videoCodecProfile').value || '0');
+  fd.append('audioBitrateKbps', el('audioBitrateKbps').value);
+  fd.append('audioChannels', el('audioChannels').value);
+  fd.append('startMs', Math.round((parseFloat(el('startSec').value) || 0) * 1000));
+  fd.append('endMs', Math.round((parseFloat(el('endSec').value) || 0) * 1000));
+  fd.append('filename', el('filename').value.trim());
+  fd.append('exportAudio', el('exportAudio').checked ? 'true' : 'false');
+  fd.append('mutePlayback', el('mutePlayback').checked ? 'true' : 'false');
+  fd.append('forceCompatibleWh', el('forceCompatibleWh').checked ? 'true' : 'false');
+  fd.append('highQualityBlur', el('highQualityBlur').checked ? 'true' : 'false');
+  fd.append('hideAppLogo', el('hideAppLogo').checked ? 'true' : 'false');
+
+  const btn = el('submitBtn');
+  const box = el('uploadBox');
+  const bar = el('uploadBar');
+  const lbl = el('uploadLabel');
+  btn.disabled = true;
+  box.style.display = 'block';
+  bar.style.width = '0%';
+  lbl.textContent = (vizInput.files.length || audioInput.files.length) ? 'Uploading...' : 'Submitting job...';
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/jobs');
+  xhr.upload.onprogress = ev => {
+    if (ev.lengthComputable && (vizInput.files.length || audioInput.files.length)) {
+      const p = Math.round((ev.loaded * 100) / ev.total);
+      bar.style.width = p + '%';
+      lbl.textContent = `Uploading: ${p}% (${fmtBytes(ev.loaded)} / ${fmtBytes(ev.total)})`;
+    }
+  };
+  xhr.onload = () => {
+    btn.disabled = false;
+    box.style.display = 'none';
+    if (xhr.status >= 200 && xhr.status < 300) {
+      refreshJobs();
+    } else {
+      let msg = xhr.responseText || ('HTTP ' + xhr.status);
+      try { msg = JSON.parse(msg).error || msg; } catch (_) {}
+      el('formErr').textContent = msg;
+      el('formErr').style.display = 'block';
+    }
+  };
+  xhr.onerror = () => {
+    btn.disabled = false;
+    box.style.display = 'none';
+    el('formErr').textContent = 'Request failed (network error)';
+    el('formErr').style.display = 'block';
+  };
+  xhr.send(fd);
+});
+
+const VIZ_EXTS = new Set(['viz', 'json', 'txt', 'zip']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus', 'wma', 'amr', 'mp4', 'mkv', 'webm', '3gp', 'm4v']);
+let fsRootsCache = [];
+let fsParentPath = '';
+let openMenuIdx = -1;
+
+function showFsError(msg) {
+  const box = el('fsErr');
+  if (!msg) {
+    box.style.display = 'none';
+    box.textContent = '';
+  } else {
+    box.textContent = msg;
+    box.style.display = 'block';
+  }
+}
+
+function useFsEntry(idx, kind) {
+  const item = fsEntries[idx];
+  if (!item) return;
+  if (kind === 'viz') {
+    el('vizFile').value = '';
+    deviceVizPath = item.path;
+    updateSelectionUi('viz');
+  } else {
+    el('audioFile').value = '';
+    deviceAudioPath = item.path;
+    updateSelectionUi('audio');
+  }
+}
+
+function closeFsMenu() {
+  const menu = el('fsMenu');
+  menu.style.display = 'none';
+  menu.innerHTML = '';
+  openMenuIdx = -1;
+  document.querySelectorAll('.fs-row.menu-open').forEach(r => r.classList.remove('menu-open'));
+}
+
+function openFsMenu(idx, btn, ev) {
+  ev.stopPropagation();
+  const item = fsEntries[idx];
+  if (!item || item.isDir) return;
+  if (openMenuIdx === idx && el('fsMenu').style.display === 'block') {
+    closeFsMenu();
+    return;
+  }
+  closeFsMenu();
+  openMenuIdx = idx;
+  const row = btn.closest('.fs-row');
+  if (row) row.classList.add('menu-open');
+
+  const menu = el('fsMenu');
+  const isViz = VIZ_EXTS.has(item.ext);
+  const isAudio = AUDIO_EXTS.has(item.ext);
+  menu.innerHTML = '';
+
+  if (item.canRead) {
+    const dl = document.createElement('a');
+    dl.href = `/api/fs/download?path=${encodeURIComponent(item.path)}`;
+    dl.setAttribute('download', item.name);
+    dl.textContent = 'Download';
+    dl.onclick = () => closeFsMenu();
+    menu.appendChild(dl);
+  }
+  if (isViz) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Use as .viz';
+    b.onclick = () => { closeFsMenu(); useFsEntry(idx, 'viz'); };
+    menu.appendChild(b);
+  }
+  if (isAudio) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Use as Audio';
+    b.onclick = () => { closeFsMenu(); useFsEntry(idx, 'audio'); };
+    menu.appendChild(b);
+  }
+
+  const renBtn = document.createElement('button');
+  renBtn.type = 'button';
+  renBtn.textContent = 'Rename...';
+  renBtn.onclick = () => { closeFsMenu(); openFsRename(item); };
+  menu.appendChild(renBtn);
+
+  const movBtn = document.createElement('button');
+  movBtn.type = 'button';
+  movBtn.textContent = 'Move...';
+  movBtn.onclick = () => { closeFsMenu(); openFsMove(item); };
+  menu.appendChild(movBtn);
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'danger';
+  delBtn.textContent = 'Delete...';
+  delBtn.onclick = () => { closeFsMenu(); openFsDelete(item); };
+  menu.appendChild(delBtn);
+
+  menu.style.display = 'block';
+  const rect = btn.getBoundingClientRect();
+  const mw = menu.offsetWidth || 160;
+  const mh = menu.offsetHeight || 150;
+  let left = Math.min(window.innerWidth - mw - 8, Math.max(8, rect.right - mw));
+  let top = (rect.bottom + mh + 8 <= window.innerHeight) ? (rect.bottom + 4) : Math.max(8, rect.top - mh - 4);
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+}
+
+document.addEventListener('click', e => {
+  if (!e.target.closest('#fsMenu') && !e.target.closest('.fs-more-btn')) {
+    closeFsMenu();
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    closeFsMenu();
+    closeFsModal();
+  }
+});
+
+let fsModalSubmitFn = null;
+function closeFsModal() {
+  el('fsModalBg').style.display = 'none';
+  el('fsModalErr').style.display = 'none';
+  el('fsModalRoots').style.display = 'none';
+  el('fsModalInput').style.display = 'none';
+  fsModalSubmitFn = null;
+}
+
+el('fsModalBg').addEventListener('click', e => {
+  if (e.target === el('fsModalBg')) closeFsModal();
+});
+el('fsModalConfirmBtn').addEventListener('click', () => {
+  if (fsModalSubmitFn) fsModalSubmitFn();
+});
+el('fsModalInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (fsModalSubmitFn) fsModalSubmitFn();
+  }
+});
+
+async function postFsJson(url, payload) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  let data = {};
+  try { data = await r.json(); } catch (_) {}
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+function openFsRename(item) {
+  el('fsModalTitle').textContent = 'Rename File';
+  el('fsModalDesc').textContent = item.path;
+  el('fsModalRoots').style.display = 'none';
+  const inp = el('fsModalInput');
+  inp.style.display = 'block';
+  inp.value = item.name;
+  inp.placeholder = 'New file name';
+  const btn = el('fsModalConfirmBtn');
+  btn.className = 'btn btn-sm btn-primary';
+  btn.textContent = 'Rename';
+  el('fsModalErr').style.display = 'none';
+  el('fsModalBg').style.display = 'flex';
+  setTimeout(() => { inp.focus(); inp.select(); }, 20);
+
+  fsModalSubmitFn = async () => {
+    const newName = inp.value.trim();
+    if (!newName) {
+      el('fsModalErr').textContent = 'Please enter a file name.';
+      el('fsModalErr').style.display = 'block';
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await postFsJson('/api/fs/rename', { path: item.path, newName });
+      closeFsModal();
+      browseDir(fsCurrentPath);
+    } catch (e) {
+      el('fsModalErr').textContent = e.message;
+      el('fsModalErr').style.display = 'block';
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+function openFsMove(item) {
+  el('fsModalTitle').textContent = 'Move File';
+  el('fsModalDesc').textContent = `Move "${item.name}" to destination folder or file path:`;
+  const rootsBox = el('fsModalRoots');
+  rootsBox.innerHTML = '';
+  const choices = [];
+  if (fsParentPath) choices.push({ label: '../ (Parent)', path: fsParentPath });
+  fsEntries.filter(x => x.isDir).slice(0, 6).forEach(d => choices.push({ label: d.name + '/', path: d.path }));
+  fsRootsCache.forEach(rt => choices.push(rt));
+  if (choices.length) {
+    rootsBox.style.display = 'flex';
+    choices.forEach(ch => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-sm';
+      b.textContent = ch.label;
+      b.onclick = () => { el('fsModalInput').value = ch.path; };
+      rootsBox.appendChild(b);
+    });
+  } else {
+    rootsBox.style.display = 'none';
+  }
+
+  const inp = el('fsModalInput');
+  inp.style.display = 'block';
+  inp.value = fsCurrentPath;
+  inp.placeholder = '/storage/emulated/0/...';
+  const btn = el('fsModalConfirmBtn');
+  btn.className = 'btn btn-sm btn-primary';
+  btn.textContent = 'Move';
+  el('fsModalErr').style.display = 'none';
+  el('fsModalBg').style.display = 'flex';
+  setTimeout(() => inp.focus(), 20);
+
+  fsModalSubmitFn = async () => {
+    const destPath = inp.value.trim();
+    if (!destPath) {
+      el('fsModalErr').textContent = 'Please enter a destination folder or file path.';
+      el('fsModalErr').style.display = 'block';
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await postFsJson('/api/fs/move', { path: item.path, destPath });
+      closeFsModal();
+      browseDir(fsCurrentPath);
+    } catch (e) {
+      el('fsModalErr').textContent = e.message;
+      el('fsModalErr').style.display = 'block';
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+function openFsDelete(item) {
+  el('fsModalTitle').textContent = 'Delete File';
+  el('fsModalDesc').textContent = `Permanently delete "${item.name}" (${fmtBytes(item.size)})?\n${item.path}`;
+  el('fsModalRoots').style.display = 'none';
+  el('fsModalInput').style.display = 'none';
+  const btn = el('fsModalConfirmBtn');
+  btn.className = 'btn btn-sm btn-danger';
+  btn.textContent = 'Delete';
+  el('fsModalErr').style.display = 'none';
+  el('fsModalBg').style.display = 'flex';
+
+  fsModalSubmitFn = async () => {
+    btn.disabled = true;
+    try {
+      await postFsJson('/api/fs/delete', { path: item.path });
+      if (deviceVizPath === item.path) clearSelection('viz');
+      if (deviceAudioPath === item.path) clearSelection('audio');
+      closeFsModal();
+      browseDir(fsCurrentPath);
+    } catch (e) {
+      el('fsModalErr').textContent = e.message;
+      el('fsModalErr').style.display = 'block';
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+function uploadSingleFileToDir(file) {
+  if (!file) return;
+  showFsError('');
+  const exists = fsEntries.some(e => e.name === file.name);
+  let overwrite = false;
+  if (exists) {
+    if (!confirm(`"${file.name}" already exists in this folder. Overwrite it?`)) {
+      return;
+    }
+    overwrite = true;
+  }
+
+  const fd = new FormData();
+  fd.append('file', file);
+  const box = el('fsUploadBox');
+  const bar = el('fsUploadBar');
+  const lbl = el('fsUploadLabel');
+  box.style.display = 'block';
+  bar.style.width = '0%';
+  lbl.textContent = `Uploading ${file.name}...`;
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `/api/fs/upload?dir=${encodeURIComponent(fsCurrentPath)}&overwrite=${overwrite ? 'true' : 'false'}`);
+  xhr.upload.onprogress = ev => {
+    if (ev.lengthComputable) {
+      const p = Math.round((ev.loaded * 100) / ev.total);
+      bar.style.width = p + '%';
+      lbl.textContent = `Uploading ${file.name}: ${p}% (${fmtBytes(ev.loaded)} / ${fmtBytes(ev.total)})`;
+    }
+  };
+  xhr.onload = () => {
+    box.style.display = 'none';
+    if (xhr.status >= 200 && xhr.status < 300) {
+      browseDir(fsCurrentPath);
+    } else {
+      let msg = xhr.responseText || ('HTTP ' + xhr.status);
+      try { msg = JSON.parse(msg).error || msg; } catch (_) {}
+      showFsError(msg);
+    }
+  };
+  xhr.onerror = () => {
+    box.style.display = 'none';
+    showFsError('File upload failed (network error)');
+  };
+  xhr.send(fd);
+}
+
+el('fsUploadFile').addEventListener('change', () => {
+  const input = el('fsUploadFile');
+  if (input.files && input.files.length) {
+    const file = input.files[0];
+    input.value = '';
+    uploadSingleFileToDir(file);
+  }
+});
+
+const fsBox = el('fsList');
+['dragenter', 'dragover'].forEach(ev => fsBox.addEventListener(ev, e => {
+  e.preventDefault();
+  fsBox.classList.add('drag-over');
+}));
+['dragleave', 'drop'].forEach(ev => fsBox.addEventListener(ev, e => {
+  e.preventDefault();
+  fsBox.classList.remove('drag-over');
+}));
+fsBox.addEventListener('drop', e => {
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+    uploadSingleFileToDir(e.dataTransfer.files[0]);
+  }
+});
+fsBox.addEventListener('scroll', closeFsMenu);
+
+async function browseDir(path) {
+  closeFsMenu();
+  showFsError('');
+  try {
+    const q = path ? ('?path=' + encodeURIComponent(path)) : '';
+    const r = await fetch('/api/fs/list' + q);
+    const data = await r.json();
+    fsCurrentPath = data.path || '';
+    fsParentPath = data.parent || '';
+    el('fsPathInput').value = fsCurrentPath;
+    el('fsPermBanner').style.display = (!data.storagePermissionGranted || data.listDenied) ? 'block' : 'none';
+
+    const rootsDiv = el('fsRoots');
+    const roots = data.roots || [];
+    fsRootsCache = roots;
+    rootsDiv.innerHTML = '';
+    roots.forEach(rt => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-sm';
+      b.textContent = rt.label;
+      b.onclick = () => browseDir(rt.path);
+      rootsDiv.appendChild(b);
+    });
+
+    const box = el('fsList');
+    box.innerHTML = '';
+    fsEntries = data.entries || [];
+
+    if (data.parent) {
+      const backRow = document.createElement('div');
+      backRow.className = 'fs-row dir';
+      backRow.innerHTML = '<div class="fs-main"><span class="fs-tag folder">BACK</span><span class="fs-name">../</span></div><span class="fs-size">Parent directory</span>';
+      backRow.onclick = () => browseDir(data.parent);
+      box.appendChild(backRow);
+    }
+
+    if (!data.exists) {
+      const msg = document.createElement('div');
+      msg.className = 'fs-row';
+      msg.innerHTML = '<span class="sub">Directory does not exist.</span>';
+      box.appendChild(msg);
+      return;
+    }
+
+    if (data.listDenied) {
+      const msg = document.createElement('div');
+      msg.className = 'fs-row';
+      msg.innerHTML = '<span class="sub">Access denied for this folder. Choose Internal Storage or grant storage permission.</span>';
+      box.appendChild(msg);
+      return;
+    }
+
+    if (!fsEntries.length) {
+      const empty = document.createElement('div');
+      empty.className = 'fs-row';
+      empty.innerHTML = '<span class="sub">Empty directory — drop or upload a file here</span>';
+      box.appendChild(empty);
+      return;
+    }
+
+    fsEntries.forEach((item, idx) => {
+      const row = document.createElement('div');
+      if (item.isDir) {
+        row.className = 'fs-row dir';
+        row.innerHTML = `<div class="fs-main"><span class="fs-tag folder">DIR</span><span class="fs-name" title="${esc(item.path)}">${esc(item.name)}/</span></div><span class="fs-size">Open</span>`;
+        row.onclick = () => browseDir(item.path);
+      } else {
+        row.className = 'fs-row';
+        const isViz = VIZ_EXTS.has(item.ext);
+        const isAudio = AUDIO_EXTS.has(item.ext);
+        const tagCls = isViz ? 'viz' : (isAudio ? 'audio' : '');
+        const tagText = item.ext ? item.ext.toUpperCase() : 'FILE';
+        row.innerHTML = `
+          <div class="fs-main">
+            <span class="fs-tag ${tagCls}">${esc(tagText)}</span>
+            <span class="fs-name" title="${esc(item.path)}">${esc(item.name)}</span>
+          </div>
+          <span class="fs-size">${fmtBytes(item.size)}</span>
+          <div class="fs-acts">
+            ${isViz ? `<button type="button" class="btn btn-sm" onclick="useFsEntry(${idx}, 'viz')">Use .viz</button>` : ''}
+            ${isAudio ? `<button type="button" class="btn btn-sm" onclick="useFsEntry(${idx}, 'audio')">Use Audio</button>` : ''}
+            <button type="button" class="btn btn-sm fs-more-btn" aria-label="More actions" title="More actions" onclick="openFsMenu(${idx}, this, event)">&#8942;</button>
+          </div>`;
+      }
+      box.appendChild(row);
+    });
+  } catch (e) {
+    el('fsList').innerHTML = `<div class="fs-row"><span class="sub">Failed to load directory: ${esc(e.message || e)}</span></div>`;
+  }
+}
+
+el('fsPathForm').addEventListener('submit', e => {
+  e.preventDefault();
+  browseDir(el('fsPathInput').value.trim());
+});
+
+loadInfo();
+refreshJobs();
+browseDir('');
+setInterval(refreshJobs, 1000);
+</script>
+</body>
+</html>

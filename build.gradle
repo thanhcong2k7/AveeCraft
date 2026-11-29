@@ -198,3 +198,10 @@ tasks.register('runMcp', JavaExec) {
     workingDir = projectDir
     standardInput = System.in
 }
+
+tasks.register('runServer', JavaExec) {
+    group = 'application'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.daaw.avee.headless.AveeHeadlessServerCli'
+    workingDir = projectDir
+}

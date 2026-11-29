@@ -422,9 +422,7 @@ public class AveeEditorApp extends Application implements SceneHost {
     protected void postRun() {
         mcpBridge.stop();
         updateManager.shutdown();
-        if (exportDialog.isExporting()) {
-            exportDialog.cancelExport();
-        }
+        exportDialog.shutdown();
         templatePicker.dispose();
         if (templateLibrary != null) {
             templateLibrary.shutdown();
@@ -787,9 +785,7 @@ public class AveeEditorApp extends Application implements SceneHost {
                 activePage == AppPage.VISUALIZER, 1)) {
             activePage = AppPage.VISUALIZER;
         }
-        String exportLabel = exportDialog.isExporting()
-                ? ("Export " + Math.round(exportDialog.getProgressFraction() * 100.0f) + "%")
-                : "Export";
+        String exportLabel = exportDialog.getSidebarExportLabel();
         if (renderSidebarNavItem(dl, exportLabel, "##NavExport", x, y + 142f, w, 42f,
                 activePage == AppPage.EXPORT, 2)) {
             openExportPage();
@@ -2695,6 +2691,20 @@ public class AveeEditorApp extends Application implements SceneHost {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args != null && args.length >= 1 && ("--server".equals(args[0]) || "--headless-server".equals(args[0]))) {
+            String[] serverArgs = java.util.Arrays.copyOfRange(args, 1, args.length);
+            com.daaw.avee.headless.AveeHeadlessServerCli.main(serverArgs);
+            return;
+        }
+        if (args != null && args.length >= 1 && ("--help".equals(args[0]) || "-h".equals(args[0]))) {
+            System.out.println("AveeCraft CLI Modes:");
+            System.out.println("  AveeCraft                             Launch Desktop Visualizer Editor GUI");
+            System.out.println("  AveeCraft --server [options]          Start Headless HTTP Render Server");
+            System.out.println("  AveeCraft --mcp [options]             Start MCP stdio server");
+            System.out.println("  AveeCraft --export <cfg.properties>   Run single headless video export job");
+            System.out.println("Run `AveeCraft --server --help` for render server options.");
+            return;
+        }
         if (args != null && args.length >= 1 && "--mcp".equals(args[0])) {
             String[] mcpArgs = java.util.Arrays.copyOfRange(args, 1, args.length);
             McpStdioServer.main(mcpArgs);

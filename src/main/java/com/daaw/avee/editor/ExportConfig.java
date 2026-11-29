@@ -185,4 +185,32 @@ public class ExportConfig {
         c.outFilePath = p.getProperty("outFilePath", "");
         return c;
     }
+
+    public ExportConfig copy() {
+        ExportConfig c = new ExportConfig();
+        c.presetIndex = presetIndex;
+        c.gpuPreference = gpuPreference;
+        c.videoCodecIdx = videoCodecIdx;
+        c.videoCodecProfileIdx = videoCodecProfileIdx;
+        c.destinationDir = destinationDir;
+        c.filename = filename;
+        c.width = width;
+        c.height = height;
+        c.forceCompatibleWH = forceCompatibleWH;
+        c.fps = fps;
+        c.videoBitrateMbps = videoBitrateMbps;
+        c.highQualityBlur = highQualityBlur;
+        c.hideAppLogo = hideAppLogo;
+        c.exportAudio = exportAudio;
+        c.audioStereo = audioStereo;
+        c.audioBitrateKbps = audioBitrateKbps;
+        c.startMs = startMs;
+        c.endMs = endMs;
+        c.previewOnly = previewOnly;
+        c.vizPath = vizPath;
+        c.audioPath = audioPath;
+        c.syntheticBeat = syntheticBeat;
+        c.outFilePath = outFilePath;
+        return c;
+    }
 }

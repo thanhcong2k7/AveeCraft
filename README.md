@@ -13,9 +13,27 @@
 - **GPU-Accelerated Video Export**:
   - **GPU Selector**: Switch between **Auto**, **Integrated GPU** (Intel VA-API on Linux / QuickSync on Windows), **External / Dedicated GPU** (NVIDIA NVENC), or **CPU Software** (`libx264` / `libx265`) — steering both OpenGL rendering and video encoding.
   - **Fast Async PBO Pipeline**: Offscreen FBO rendering + GPU-side Y-flip (`glBlitFramebuffer`) + double-buffered async Pixel Buffer Object (`GL_PIXEL_PACK_BUFFER`) DMA readback streamed directly to `ffmpeg`.
+  - **Render Queue (Local & Local/Remote HTTP Endpoints)**: Non-blocking Export page with a live render queue capable of rendering locally on this machine's GPU/CPU or dispatching queued jobs over HTTP to `AveeCraft --server` (local or LAN/remote) or an Android `avee-re-headless` endpoint, complete with connection testing, streaming uploads, progress polling, cancel/retry, and auto-download of finished MP4s.
   - **Export Settings**: Presets (`1080p @60`, `1080p @30`, `720p @60`, `720p @30`, `1080x1920 Vertical`, `2160p 4K @60`, `Custom`), H.264 / HEVC codecs & profiles, bitrate, HQ blur toggle, hide app logo toggle, stereo AAC audio & start/end time range, 5s quick preview export, and live FPS/ETA progress monitor.
+- **Headless Render Server CLI (`--server`)**: Zero-GUI HTTP render server (`AveeCraft --server` or `./gradlew runServer`) exposing the web dashboard and REST/multipart job queue API (`/api/info`, `/api/jobs`, `/api/jobs/{id}/download`, `/api/fs/*`) with optional `--token` authentication and GPU backend selection.
 - **Built-in GitHub Auto-Updater**: Checks GitHub Releases (`thanhcong2k7/AveeCraft`) asynchronously at startup (configurable via **Help -> Updates**, with opt-in auto-download), selects the matching platform installer/portable package, and installs/restarts cleanly.
 - **MCP Server (LLM Bridge & Headless Mode)**: Built-in Model Context Protocol (`--mcp`) stdio server allowing LLMs to inspect compositions/layers/properties, edit scenes with undo/redo, and capture canvas/window PNG screenshots.
+
+## Headless Render Server CLI (`--server`)
+
+Run AveeCraft as a headless HTTP render server (no GUI window required) compatible with both the AveeCraft Export Queue's **Server Endpoint** mode and `avee-re`'s `/api/jobs` protocol:
+
+```bash
+AveeCraft --server --port 8080 --gpu auto
+```
+
+Or run directly from source during development:
+
+```bash
+./gradlew runServer --args="--port 8080 --gpu auto"
+```
+
+Useful options for `--server`: `--host <addr>` (default `0.0.0.0`), `-p, --port <0..65535>` (default `8080`), `--jobs-dir <path>` (default `~/.aveecraft/render_server/jobs`), `--gpu <auto|integrated|external|cpu>`, `--token <secret>` (require `Authorization: Bearer` / `X-Auth-Token` on `/api/*`).
 
 ## MCP Server (LLM Integration)
 

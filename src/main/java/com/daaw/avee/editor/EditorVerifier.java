@@ -943,6 +943,9 @@ public class EditorVerifier {
         // Part 11 verification: Constant-RAM streaming audio, async track load, unload cleanup & preview/export layout
         verifyPart11StreamingAudioAndLayout();
 
+        // Part 12 verification: Headless Render Server CLI & unified Local/Remote Export Render Queue
+        verifyPart12HeadlessServerAndRenderQueue(rc);
+
         System.out.println("ALL VERIFICATIONS PASSED (presets=" + testedPresets + ", video+audio+image+highlight+export+viz round-trip=OK)");
         audio.shutdown();
         GL30.glDeleteFramebuffers(fbo);
@@ -2198,5 +2201,206 @@ public class EditorVerifier {
 
         System.out.println("Part 11 verification OK (constant 512KB ring PCM stream, async loader, "
                 + "track unload cleanup, preview unload policy & responsive preview bar OK)");
+    }
+
+    private static void verifyPart12HeadlessServerAndRenderQueue(RendererCore rc) throws Exception {
+        java.nio.file.Path tempRoot = java.nio.file.Files.createTempDirectory("avee_part12_");
+        File jobsDir = tempRoot.resolve("server_jobs").toFile();
+        File stagingDir = tempRoot.resolve("queue_staging").toFile();
+        File outDir = tempRoot.resolve("exports").toFile();
+        File storeFile = tempRoot.resolve("render_endpoints.json").toFile();
+
+        // 1) CLI arg parsing verification
+        com.daaw.avee.headless.AveeHeadlessServerCli.ServerConfig parsed =
+                com.daaw.avee.headless.AveeHeadlessServerCli.parseArgs(new String[]{
+                        "--host", "127.0.0.1",
+                        "--port", "0",
+                        "--jobs-dir", jobsDir.getAbsolutePath(),
+                        "--gpu", "cpu",
+                        "--token", "secret123"
+                });
+        if (!"127.0.0.1".equals(parsed.host) || parsed.port != 0
+                || parsed.gpuPreference != GpuBackend.GpuPreference.CPU
+                || !"secret123".equals(parsed.authToken)
+                || !jobsDir.equals(parsed.jobsDir)) {
+            throw new AssertionError("CLI parseArgs mismatch");
+        }
+        if (!com.daaw.avee.headless.AveeHeadlessServerCli.parseArgs(new String[]{"--help"}).help) {
+            throw new AssertionError("CLI --help flag not parsed");
+        }
+
+        // 2) RenderEndpointStore persistence & URL normalization check
+        if (!"http://192.168.1.50:8080".equals(RenderEndpointStore.normalizeBaseUrl(" 192.168.1.50:8080/ "))) {
+            throw new AssertionError("Endpoint URL normalization mismatch");
+        }
+        RenderEndpointStore store = new RenderEndpointStore(storeFile);
+        store.targetMode = RenderEndpointStore.TargetMode.SERVER;
+        store.upsertEndpoint("Studio Rig", "10.0.0.5:9090/", "tok-xyz");
+        store.save();
+        RenderEndpointStore reloaded = new RenderEndpointStore(storeFile);
+        reloaded.load();
+        if (reloaded.targetMode != RenderEndpointStore.TargetMode.SERVER
+                || reloaded.endpoints.size() < 2
+                || !"http://10.0.0.5:9090".equals(reloaded.getSelectedEndpoint().url)
+                || !"tok-xyz".equals(reloaded.getSelectedEndpoint().token)) {
+            throw new AssertionError("RenderEndpointStore persistence round-trip failed");
+        }
+
+        // 3) Extract /samples/music.mp3 and start authenticated AveeHeadlessServer on ephemeral port
+        File sampleAudio = tempRoot.resolve("music.mp3").toFile();
+        try (var is = EditorVerifier.class.getResourceAsStream("/samples/music.mp3")) {
+            if (is == null) throw new AssertionError("Missing /samples/music.mp3");
+            java.nio.file.Files.copy(is, sampleAudio.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        try (com.daaw.avee.headless.AveeHeadlessServer server = new com.daaw.avee.headless.AveeHeadlessServer(
+                "127.0.0.1", 0, jobsDir, GpuBackend.GpuPreference.AUTO, "test-tok")) {
+            server.start();
+            String baseUrl = "http://127.0.0.1:" + server.getBoundPort();
+
+            // Verify token enforcement (401 on invalid token)
+            try {
+                RemoteRenderClient.fetchServerInfo(baseUrl, "wrong-token");
+                throw new AssertionError("Expected 401 Unauthorized on wrong token");
+            } catch (RemoteRenderClient.HttpStatusException expected) {
+                if (expected.statusCode != 401) {
+                    throw new AssertionError("Expected 401, got " + expected.statusCode);
+                }
+            }
+
+            RemoteRenderClient.ServerInfo info = RemoteRenderClient.fetchServerInfo(baseUrl, "test-tok");
+            if (!info.app.contains("AveeCraft") || info.port != server.getBoundPort() || info.codecs.size() < 2) {
+                throw new AssertionError("Unexpected /api/info response: app=" + info.app + " port=" + info.port);
+            }
+
+            CustomScene scene = VizArchiveManager.loadPreset(0);
+            rc.setThemeElements(scene);
+            RenderQueueManager queue = new RenderQueueManager(stagingDir);
+            try {
+                ExportConfig cfgRemote = new ExportConfig();
+                cfgRemote.destinationDir = outDir.getAbsolutePath();
+                cfgRemote.filename = "remote_out";
+                cfgRemote.width = 320;
+                cfgRemote.height = 180;
+                cfgRemote.forceCompatibleWH = false;
+                cfgRemote.fps = 15;
+                cfgRemote.videoBitrateMbps = 2.0f;
+                cfgRemote.startMs = 0L;
+                cfgRemote.endMs = 1000L;
+                cfgRemote.exportAudio = true;
+                cfgRemote.audioPath = sampleAudio.getAbsolutePath();
+                cfgRemote.syntheticBeat = false;
+                cfgRemote.gpuPreference = GpuBackend.GpuPreference.CPU;
+
+                ExportConfig cfgLocal = cfgRemote.copy();
+                cfgLocal.filename = "local_out";
+                cfgLocal.startMs = 1000L;
+                cfgLocal.endMs = 2000L;
+
+                ExportConfig cfgRemoteSynth = cfgRemote.copy();
+                cfgRemoteSynth.filename = "remote_synth_out";
+                cfgRemoteSynth.fps = 10;
+                cfgRemoteSynth.startMs = 0L;
+                cfgRemoteSynth.endMs = 800L;
+                cfgRemoteSynth.exportAudio = false;
+                cfgRemoteSynth.audioPath = "";
+                cfgRemoteSynth.syntheticBeat = true;
+
+                RenderQueueManager.QueueItem itemRemote = queue.enqueue(
+                        scene, rc, cfgRemote, RenderEndpointStore.TargetMode.SERVER, baseUrl, "test-tok", true);
+                RenderQueueManager.QueueItem itemLocal = queue.enqueue(
+                        scene, rc, cfgLocal, RenderEndpointStore.TargetMode.LOCAL, "", "", true);
+                RenderQueueManager.QueueItem itemSynth = queue.enqueue(
+                        scene, rc, cfgRemoteSynth, RenderEndpointStore.TargetMode.SERVER, baseUrl, "test-tok", true);
+
+                long deadline = System.currentTimeMillis() + 90_000L;
+                while (System.currentTimeMillis() < deadline) {
+                    boolean allDone = true;
+                    for (RenderQueueManager.QueueItem it : new RenderQueueManager.QueueItem[]{itemRemote, itemLocal, itemSynth}) {
+                        if (it.state == RenderQueueManager.ItemState.FAILED || it.state == RenderQueueManager.ItemState.CANCELLED) {
+                            throw new AssertionError("Queue item " + it.id + " ended as " + it.state + ": " + it.error);
+                        }
+                        if (it.state != RenderQueueManager.ItemState.COMPLETED) {
+                            allDone = false;
+                        }
+                    }
+                    if (allDone) break;
+                    Thread.sleep(200L);
+                }
+
+                for (RenderQueueManager.QueueItem it : new RenderQueueManager.QueueItem[]{itemRemote, itemLocal, itemSynth}) {
+                    if (it.state != RenderQueueManager.ItemState.COMPLETED) {
+                        throw new AssertionError("Timed out waiting for queue item " + it.id + " (state=" + it.state + ")");
+                    }
+                    assertValidMp4File(it.localOutputFile);
+                }
+
+                // Verify pause + cancel + remote delete
+                queue.setPaused(true);
+                ExportConfig cfgCancel = cfgLocal.copy();
+                cfgCancel.filename = "cancelled_out";
+                RenderQueueManager.QueueItem cancelledItem = queue.enqueue(
+                        scene, rc, cfgCancel, RenderEndpointStore.TargetMode.LOCAL, "", "", true);
+                queue.cancelItem(cancelledItem.id);
+                if (cancelledItem.state != RenderQueueManager.ItemState.CANCELLED) {
+                    throw new AssertionError("Expected CANCELLED after cancelling paused item, got " + cancelledItem.state);
+                }
+
+                if (!RemoteRenderClient.deleteJob(baseUrl, "test-tok", itemRemote.remoteJobId)) {
+                    throw new AssertionError("Expected DELETE /api/jobs/" + itemRemote.remoteJobId + " to succeed");
+                }
+                if (RemoteRenderClient.getJob(baseUrl, "test-tok", itemRemote.remoteJobId) != null) {
+                    throw new AssertionError("Deleted remote job still exists");
+                }
+            } finally {
+                queue.shutdown();
+            }
+        }
+
+        // 4) Subprocess CLI `--server` smoke test via AveeEditorApp --server entrypoint
+        File cliJobsDir = tempRoot.resolve("cli_jobs").toFile();
+        java.util.List<String> cliCmd = ExportProcessLauncher.buildAppJavaCommand(
+                "com.daaw.avee.editor.AveeEditorApp",
+                null,
+                java.util.Arrays.asList("--server", "--host", "127.0.0.1", "--port", "0", "--jobs-dir", cliJobsDir.getAbsolutePath()));
+        Process cliProc = new ProcessBuilder(cliCmd).redirectErrorStream(true).start();
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.InputStreamReader(cliProc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+            String readyPort = null;
+            String line;
+            long cliDeadline = System.currentTimeMillis() + 15_000L;
+            while (System.currentTimeMillis() < cliDeadline && (line = br.readLine()) != null) {
+                if (line.startsWith("SERVER_READY port=")) {
+                    readyPort = line.substring("SERVER_READY port=".length()).trim();
+                    break;
+                }
+            }
+            if (readyPort == null) {
+                throw new AssertionError("CLI `--server` subprocess did not emit SERVER_READY banner");
+            }
+            int cliPort = Integer.parseInt(readyPort);
+            RemoteRenderClient.ServerInfo cliInfo = RemoteRenderClient.fetchServerInfo("http://127.0.0.1:" + cliPort, "");
+            if (cliInfo.port != cliPort || !cliInfo.app.contains("AveeCraft")) {
+                throw new AssertionError("CLI `--server` /api/info mismatch");
+            }
+        } finally {
+            cliProc.destroyForcibly();
+            cliProc.waitFor();
+        }
+
+        System.out.println("Part 12 verification OK (CLI --server, auth token, remote+local RenderQueue E2E MP4 renders & cancel/delete OK)");
+    }
+
+    private static void assertValidMp4File(File mp4) throws Exception {
+        if (mp4 == null || !mp4.isFile() || mp4.length() < 1024L) {
+            throw new AssertionError("Invalid or tiny MP4 output: " + mp4);
+        }
+        byte[] hdr = new byte[12];
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(mp4)) {
+            int n = fis.read(hdr);
+            if (n < 8 || hdr[4] != 'f' || hdr[5] != 't' || hdr[6] != 'y' || hdr[7] != 'p') {
+                throw new AssertionError("Missing MP4 ftyp header in " + mp4.getName());
+            }
+        }
     }
 }
