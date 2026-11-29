@@ -39,6 +39,7 @@ public class ExportDialogPanel {
     private final float[] bitrateArr = new float[]{cfg.videoBitrateMbps};
     private final ImBoolean hqBlurChk = new ImBoolean(cfg.highQualityBlur);
     private final ImBoolean hideLogoChk = new ImBoolean(cfg.hideAppLogo);
+    private final ImBoolean transparentBgChk = new ImBoolean(cfg.transparentBackground);
 
     private final ImBoolean exportAudioChk = new ImBoolean(cfg.exportAudio);
     private final ImBoolean stereoChk = new ImBoolean(cfg.audioStereo);
@@ -86,6 +87,10 @@ public class ExportDialogPanel {
     }
 
     public void prepareForPage(DesktopAudioEngine audio) {
+        prepareForPage(audio, false);
+    }
+
+    public void prepareForPage(DesktopAudioEngine audio, boolean editorTransparentBg) {
         if (probeCache == null) {
             Thread t = new Thread(() -> {
                 GpuBackend.ProbeResult p = GpuBackend.probe();
@@ -97,6 +102,10 @@ public class ExportDialogPanel {
         }
         cfg.highQualityBlur = audio != null && audio.isHighQualityBlur();
         hqBlurChk.set(cfg.highQualityBlur);
+        transparentBgChk.set(editorTransparentBg);
+        if (editorTransparentBg && codecCombo.get() != 2) {
+            codecCombo.set(2);
+        }
         if (audio != null && audio.hasAudioLoaded()) {
             long durMs = audio.getDurationMs();
             if (durMs > 0) {
@@ -142,7 +151,8 @@ public class ExportDialogPanel {
     }
 
     public void renderEmbeddedPage(CustomScene scene, RendererCore rendererCore, DesktopAudioEngine audio,
-                                   int currentPreviewW, int currentPreviewH, Runnable onBackToVisualizer) {
+                                   int currentPreviewW, int currentPreviewH,
+                                   Runnable onBackToVisualizer, Runnable onExportFramePng) {
         if (probeCache != null && gpuLabels == null) {
             gpuLabels = GpuBackend.getUiLabels(probeCache);
         }
@@ -169,7 +179,7 @@ public class ExportDialogPanel {
         if (availW >= 900f) {
             float leftW = Math.max(430f, availW * 0.49f);
             if (ImGui.beginChild("##ExportLeftPane", leftW, availH, false)) {
-                renderConfigAndEndpointView(scene, rendererCore, audio, activeGpuLabels, currentPreviewW, currentPreviewH, true);
+                renderConfigAndEndpointView(scene, rendererCore, audio, activeGpuLabels, currentPreviewW, currentPreviewH, true, onExportFramePng);
             }
             ImGui.endChild();
             ImGui.sameLine();
@@ -178,7 +188,7 @@ public class ExportDialogPanel {
             }
             ImGui.endChild();
         } else {
-            renderConfigAndEndpointView(scene, rendererCore, audio, activeGpuLabels, currentPreviewW, currentPreviewH, true);
+            renderConfigAndEndpointView(scene, rendererCore, audio, activeGpuLabels, currentPreviewW, currentPreviewH, true, onExportFramePng);
             ImGui.separator();
             renderQueuePane();
         }
@@ -202,7 +212,7 @@ public class ExportDialogPanel {
         ImBoolean openRef = new ImBoolean(open);
         int flags = ImGuiWindowFlags.NoCollapse;
         if (ImGui.begin("Export & Render Queue##AveeExportModal", openRef, flags)) {
-            renderConfigAndEndpointView(scene, rendererCore, audio, activeGpuLabels, currentPreviewW, currentPreviewH, false);
+            renderConfigAndEndpointView(scene, rendererCore, audio, activeGpuLabels, currentPreviewW, currentPreviewH, false, null);
             ImGui.separator();
             renderQueuePane();
         }
@@ -213,7 +223,8 @@ public class ExportDialogPanel {
     }
 
     private void renderConfigAndEndpointView(CustomScene scene, RendererCore rendererCore, DesktopAudioEngine audio,
-                                             String[] activeGpuLabels, int curW, int curH, boolean embedded) {
+                                             String[] activeGpuLabels, int curW, int curH,
+                                             boolean embedded, Runnable onExportFramePng) {
         if (ImGui.collapsingHeader("Render Endpoint & Output", ImGuiTreeNodeFlags.DefaultOpen)) {
             boolean isLocal = endpointStore.targetMode == RenderEndpointStore.TargetMode.LOCAL;
             if (ImGui.radioButton("Local (This Machine)", isLocal)) {
@@ -234,7 +245,7 @@ public class ExportDialogPanel {
                 if (ImGui.combo("GPU Engine##exp_gpu", gpuCombo, activeGpuLabels)) {
                     cfg.gpuPreference = GpuBackend.GpuPreference.values()[gpuCombo.get()];
                 }
-                if (probeCache != null) {
+                if (codecCombo.get() != 2 && probeCache != null) {
                     GpuBackend.GpuPreference eff = GpuBackend.resolveEffectiveGpu(cfg.gpuPreference, probeCache);
                     String activeText = eff == GpuBackend.GpuPreference.EXTERNAL
                             ? "Active pipeline: External GL (" + probeCache.externalName + ") + " + (codecCombo.get() == 1 && probeCache.hasNvencHevc ? "hevc_nvenc" : "h264_nvenc")
@@ -242,6 +253,10 @@ public class ExportDialogPanel {
                             ? "Active pipeline: Integrated GL (" + probeCache.integratedName + ") + " + (probeCache.hasVaapiH264 ? (codecCombo.get() == 1 && probeCache.hasVaapiHevc ? "hevc_vaapi" : "h264_vaapi") : "libx264")
                             : "Active pipeline: Software CPU (" + (codecCombo.get() == 1 ? "libx265" : "libx264") + ")";
                     ImGui.textDisabled(activeText);
+                } else if (codecCombo.get() == 2) {
+                    ImGui.textDisabled(transparentBgChk.get()
+                            ? "Active pipeline: libvpx-vp9 (yuva420p alpha + Opus WebM)"
+                            : "Active pipeline: VP9 (WebM)");
                 }
             } else {
                 renderServerEndpointConfig();
@@ -255,7 +270,8 @@ public class ExportDialogPanel {
                     destDirStr.set(chosen.trim());
                 }
             }
-            ImGui.inputText("Filename (.mp4)##exp_file", fileNameStr);
+            String fileLabel = (codecCombo.get() == 2 || transparentBgChk.get()) ? "Filename (.webm)##exp_file" : "Filename (.mp4)##exp_file";
+            ImGui.inputText(fileLabel, fileNameStr);
         }
 
         if (ImGui.collapsingHeader("Video Settings (Presets & Codec)", ImGuiTreeNodeFlags.DefaultOpen)) {
@@ -278,8 +294,25 @@ public class ExportDialogPanel {
                 heightVal.set(curH);
                 presetCombo.set(0);
             }
-            ImGui.combo("Video Codec##exp_codec", codecCombo, ExportConfig.CODECS);
+            if (ImGui.combo("Video Codec##exp_codec", codecCombo, ExportConfig.CODECS)) {
+                if (codecCombo.get() != 2 && transparentBgChk.get()) {
+                    transparentBgChk.set(false);
+                    formInfo = "Transparent background disabled (H.264/HEVC MP4 has no alpha; choose VP9 WebM for transparency).";
+                    formError = "";
+                }
+            }
             ImGui.combo("Codec Profile##exp_prof", profileCombo, ExportConfig.CODEC_PROFILES);
+
+            if (ImGui.checkbox("Transparent Background (YUVA Alpha)", transparentBgChk)) {
+                if (transparentBgChk.get() && codecCombo.get() != 2) {
+                    codecCombo.set(2);
+                    formInfo = "Switched codec to VP9 (WebM) for YUVA420p transparency.";
+                    formError = "";
+                }
+            }
+            if (ImGui.isItemHovered()) {
+                ImGui.setTooltip("Clears frame alpha to 0 and unpremultiplies RGB for PNG frames and VP9 WebM (yuva420p).\nHide opaque background Image layers to reveal transparency.");
+            }
 
             if (ImGui.inputInt("Width (px)##exp_w", widthVal)) {
                 widthVal.set(Math.max(64, Math.min(7680, widthVal.get())));
@@ -333,12 +366,18 @@ public class ExportDialogPanel {
             ImGui.textColored(0.35f, 0.9f, 1f, 1f, formInfo);
         }
 
-        if (ImGui.button("Enqueue Preview (5s)", 175f, 30f)) {
+        if (ImGui.button("Enqueue Preview (5s)", 165f, 30f)) {
             enqueueExportJob(true, scene, rendererCore, audio);
         }
         ImGui.sameLine();
-        if (ImGui.button("Enqueue Video", 175f, 30f)) {
+        if (ImGui.button("Enqueue Video", 145f, 30f)) {
             enqueueExportJob(false, scene, rendererCore, audio);
+        }
+        if (onExportFramePng != null) {
+            ImGui.sameLine();
+            if (ImGui.button("Export Frame (PNG)...", 165f, 30f)) {
+                onExportFramePng.run();
+            }
         }
         if (!embedded) {
             ImGui.sameLine();
@@ -478,8 +517,10 @@ public class ExportDialogPanel {
         String targetBadge = item.targetMode == RenderEndpointStore.TargetMode.LOCAL
                 ? "[Local]"
                 : ("[Server: " + shortenUrl(item.serverUrl) + "]");
+        int cIdx = Math.max(0, Math.min(ExportConfig.CODECS.length - 1, item.config.videoCodecIdx));
         String spec = item.config.normalizedWidth() + "x" + item.config.normalizedHeight()
-                + " @" + item.config.fps + "fps  " + ExportConfig.CODECS[Math.max(0, Math.min(1, item.config.videoCodecIdx))];
+                + " @" + item.config.fps + "fps  " + ExportConfig.CODECS[cIdx]
+                + (item.config.transparentBackground ? " [Alpha]" : "");
 
         ImGui.text(outName + "  " + targetBadge);
         ImGui.textDisabled(spec);
@@ -562,7 +603,7 @@ public class ExportDialogPanel {
                 && !item.remoteDownloaded
                 && !item.remoteJobId.isEmpty()) {
             if (needSameLine) ImGui.sameLine();
-            if (ImGui.button("Download MP4")) {
+            if (ImGui.button("Download Video")) {
                 queueManager.downloadRemoteItem(item.id);
             }
             needSameLine = true;
@@ -684,6 +725,10 @@ public class ExportDialogPanel {
         cfg.videoBitrateMbps = bitrateArr[0];
         cfg.highQualityBlur = hqBlurChk.get();
         cfg.hideAppLogo = hideLogoChk.get();
+        cfg.transparentBackground = transparentBgChk.get();
+        if (cfg.transparentBackground && cfg.videoCodecIdx != 2) {
+            cfg.videoCodecIdx = 2;
+        }
         cfg.exportAudio = exportAudioChk.get();
         cfg.audioStereo = stereoChk.get();
         cfg.audioBitrateKbps = audioBitrateArr[0];

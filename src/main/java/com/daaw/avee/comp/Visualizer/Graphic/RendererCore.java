@@ -62,7 +62,11 @@ public class RendererCore implements GLSurfaceView.Renderer {
         if (this.surfaceCreated && this.renderState.res.isValid()) {
             RootElement rootElement = this.rootElement;
             FrameCaptureDesc invoke = VisualizerViewCore.onRequestFrameCaptureMode.invoke(null);
-            GLES20.glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
+            if (this.renderState.isTransparentBackground()) {
+                GLES20.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            } else {
+                GLES20.glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
+            }
             GLES20.glClear(16640);
             GLES20.glTexParameteri(3553, 10241, 9729);
             GLES20.glTexParameteri(3553, 10240, 9729);
@@ -173,6 +177,14 @@ public class RendererCore implements GLSurfaceView.Renderer {
 
     public RootElement getRootElement() {
         return this.rootElement;
+    }
+
+    public void setTransparentBackground(boolean z) {
+        this.renderState.setTransparentBackground(z);
+    }
+
+    public boolean isTransparentBackground() {
+        return this.renderState.isTransparentBackground();
     }
 
     public void setFixedFrameTimeMs(int ms) {

@@ -8,6 +8,7 @@ import com.daaw.avee.PlayerCore;
 import com.daaw.avee.comp.Visualizer.CustomScene;
 import com.daaw.avee.comp.Visualizer.Elements.Composition;
 import com.daaw.avee.comp.Visualizer.Elements.LogoMark2;
+import com.daaw.avee.comp.Visualizer.Graphic.AlphaUnpremultiplyPass;
 import com.daaw.avee.comp.Visualizer.Graphic.RendererCore;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
@@ -80,7 +81,7 @@ public class ExportWorker {
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboRender);
         GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, texRender, 0);
         GL11.glViewport(0, 0, w, h);
-        GL11.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        GL11.glClearColor(0.0f, 0.0f, 0.0f, cfg.transparentBackground ? 0.0f : 1.0f);
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
 
         int texFlip = GL11.glGenTextures();
@@ -122,6 +123,7 @@ public class ExportWorker {
         }
 
         RendererCore rc = new RendererCore(ctx, ctx.getResources(), audio);
+        rc.setTransparentBackground(cfg.transparentBackground);
         rc.onSurfaceCreated(null, null);
         rc.onSurfaceChanged(null, w, h);
 
@@ -163,14 +165,17 @@ public class ExportWorker {
         GpuBackend.ProbeResult probe = GpuBackend.probe();
         GpuBackend.GpuPreference effGpu = GpuBackend.resolveEffectiveGpu(cfg.gpuPreference, probe);
         boolean useHevc = cfg.videoCodecIdx == 1;
-        String encName = chooseEncoderName(effGpu, useHevc, probe);
-        System.out.println("ENCODER " + encName + " (" + effGpu.name() + ")");
+        boolean useVp9 = cfg.isVp9();
+        String encName = chooseEncoderName(effGpu, useHevc, useVp9, cfg.transparentBackground, probe);
+        System.out.println("ENCODER " + encName + " (" + effGpu.name() + (cfg.transparentBackground ? ", YUVA Alpha" : "") + ")");
         System.out.flush();
+
+        AlphaUnpremultiplyPass alphaPass = cfg.transparentBackground ? new AlphaUnpremultiplyPass() : null;
 
         File outFile = new File(cfg.outFilePath);
         if (outFile.getParentFile() != null) outFile.getParentFile().mkdirs();
 
-        List<String> cmd = buildFfmpegCmd(cfg, w, h, fps, startMs, durMs, hasAudio ? audioFile : null, effGpu, useHevc, encName, probe, outFile);
+        List<String> cmd = buildFfmpegCmd(cfg, w, h, fps, startMs, durMs, hasAudio ? audioFile : null, effGpu, useHevc, useVp9, encName, probe, outFile);
         Process ff = new ProcessBuilder(cmd).redirectErrorStream(false).start();
         StringBuilder ffErr = new StringBuilder();
         Thread errReader = new Thread(() -> {
@@ -196,10 +201,15 @@ public class ExportWorker {
 
                 drawToFbo(rc, fboRender);
 
-                // GPU-side vertical flip blit into fboFlip
-                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboRender);
-                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboFlip);
-                GL30.glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+                if (alphaPass != null) {
+                    // Flip Y and unpremultiply RGBA -> straight alpha for PNG / YUVA420p WebM
+                    alphaPass.blit(texRender, fboFlip, w, h, true);
+                } else {
+                    // GPU-side vertical flip blit into fboFlip
+                    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboRender);
+                    GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboFlip);
+                    GL30.glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+                }
 
                 // Async DMA readback on current frame into pboWrite
                 GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboFlip);
@@ -251,6 +261,7 @@ public class ExportWorker {
         int ffExit = ff.waitFor();
         errReader.join(2000);
 
+        if (alphaPass != null) alphaPass.dispose();
         for (int pbo : pbos) GL15.glDeleteBuffers(pbo);
         GL30.glDeleteFramebuffers(fboRender);
         GL30.glDeleteFramebuffers(fboFlip);
@@ -270,7 +281,16 @@ public class ExportWorker {
         return 0;
     }
 
-    private static String chooseEncoderName(GpuBackend.GpuPreference effGpu, boolean hevc, GpuBackend.ProbeResult probe) {
+    private static String chooseEncoderName(GpuBackend.GpuPreference effGpu, boolean hevc, boolean vp9,
+                                            boolean transparentBg, GpuBackend.ProbeResult probe) {
+        if (vp9 || transparentBg) {
+            // Hardware VP9 encoders do not support yuva420p alpha planes; use libvpx-vp9 for transparency.
+            if (!transparentBg && effGpu == GpuBackend.GpuPreference.INTEGRATED) {
+                if (probe.hasVp9Vaapi) return "vp9_vaapi";
+                if (probe.hasVp9Qsv) return "vp9_qsv";
+            }
+            return "libvpx-vp9";
+        }
         if (effGpu == GpuBackend.GpuPreference.EXTERNAL) {
             if (hevc && probe.hasNvencHevc) return "hevc_nvenc";
             if (probe.hasNvencH264) return "h264_nvenc";
@@ -288,7 +308,7 @@ public class ExportWorker {
 
     private static List<String> buildFfmpegCmd(ExportConfig cfg, int w, int h, int fps, long startMs, long durMs,
                                                File audioFile, GpuBackend.GpuPreference effGpu, boolean hevc,
-                                               String encName, GpuBackend.ProbeResult probe, File outFile) {
+                                               boolean vp9, String encName, GpuBackend.ProbeResult probe, File outFile) {
         List<String> cmd = new ArrayList<>();
         cmd.add(FfmpegLocator.ffmpeg());
         cmd.add("-y");
@@ -364,6 +384,33 @@ public class ExportWorker {
             cmd.add("CQP");
             cmd.add("-qp");
             cmd.add(String.valueOf(qp));
+        } else if ("libvpx-vp9".equals(encName)) {
+            cmd.add("-c:v");
+            cmd.add("libvpx-vp9");
+            cmd.add("-pix_fmt");
+            cmd.add(cfg.transparentBackground ? "yuva420p" : "yuv420p");
+            if (cfg.transparentBackground) {
+                cmd.add("-auto-alt-ref");
+                cmd.add("0");
+                cmd.add("-metadata:s:v:0");
+                cmd.add("alpha_mode=1");
+            }
+            cmd.add("-row-mt");
+            cmd.add("1");
+            cmd.add("-tile-columns");
+            cmd.add("2");
+            cmd.add("-threads");
+            cmd.add("8");
+            cmd.add("-deadline");
+            cmd.add("good");
+            cmd.add("-cpu-used");
+            cmd.add("4");
+            cmd.add("-b:v");
+            cmd.add(kbps + "k");
+            cmd.add("-maxrate");
+            cmd.add((kbps * 3 / 2) + "k");
+            cmd.add("-bufsize");
+            cmd.add((kbps * 2) + "k");
         } else if (encName.endsWith("_qsv") || encName.endsWith("_amf")) {
             cmd.add("-c:v");
             cmd.add(encName);
@@ -373,7 +420,7 @@ public class ExportWorker {
             cmd.add((kbps * 3 / 2) + "k");
             cmd.add("-bufsize");
             cmd.add((kbps * 2) + "k");
-            if (!hevc) {
+            if (!hevc && !vp9) {
                 cmd.add("-profile:v");
                 cmd.add(prof);
             }
@@ -396,7 +443,11 @@ public class ExportWorker {
 
         if (includeAudio) {
             cmd.add("-c:a");
-            cmd.add("aac");
+            if (vp9 || cfg.transparentBackground) {
+                cmd.add(probe.hasLibopus ? "libopus" : (probe.hasLibvorbis ? "libvorbis" : "opus"));
+            } else {
+                cmd.add("aac");
+            }
             cmd.add("-b:a");
             cmd.add(Math.max(64, Math.round(cfg.audioBitrateKbps)) + "k");
             cmd.add("-ac");
@@ -404,8 +455,13 @@ public class ExportWorker {
             cmd.add("-shortest");
         }
 
-        cmd.add("-movflags");
-        cmd.add("+faststart");
+        if (vp9 || cfg.transparentBackground) {
+            cmd.add("-f");
+            cmd.add("webm");
+        } else {
+            cmd.add("-movflags");
+            cmd.add("+faststart");
+        }
         cmd.add(outFile.getAbsolutePath());
         return cmd;
     }

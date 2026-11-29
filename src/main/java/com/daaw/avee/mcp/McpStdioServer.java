@@ -279,6 +279,7 @@ public class McpStdioServer {
                         .put("advanceFrames", prop("integer", "Number of frames to advance before capture (default 2)."))
                         .put("timeMs", prop("integer", "Optional audio timestamp in ms to seek to before rendering."))
                         .put("highlightSelected", prop("boolean", "Trigger the yellow selection flash on the currently selected layer."))
+                        .put("transparent", prop("boolean", "Render with a transparent (RGBA) background when true."))
                         .put("savePath", prop("string", "Optional file path to also save the PNG.")))));
         tools.put(tool("screenshot_window", "Capture a PNG screenshot of the entire live AveeCraft editor window (Scene Tree + Preview + Inspector).",
                 schema(new JSONObject()

@@ -24,6 +24,7 @@ public class VideoFrameDecoder {
     private long durationUs = 0L;
     private boolean probed = false;
     private boolean failed = false;
+    private boolean isVp9 = false;
 
     private VFrameBuffer videoFbo;
     private Texture frameTex;
@@ -57,29 +58,38 @@ public class VideoFrameDecoder {
         try {
             ProcessBuilder pb = new ProcessBuilder(
                     FfmpegLocator.ffprobe(), "-v", "error", "-select_streams", "v:0",
-                    "-show_entries", "stream=width,height,duration",
+                    "-show_entries", "stream=codec_name,width,height,duration",
                     "-show_entries", "format=duration",
-                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    "-of", "default=noprint_wrappers=1",
                     sourceFile.getAbsolutePath());
             pb.redirectErrorStream(true);
             Process p = pb.start();
             String out = new String(p.getInputStream().readAllBytes()).trim();
             p.waitFor();
             String[] lines = out.split("\\R");
-            if (lines.length >= 2) {
-                width = Math.max(2, Integer.parseInt(lines[0].trim()));
-                height = Math.max(2, Integer.parseInt(lines[1].trim()));
-            }
-            for (int li = 2; li < lines.length; li++) {
-                String val = lines[li].trim();
-                if (!val.isEmpty() && !"N/A".equalsIgnoreCase(val)) {
+            for (String rawLine : lines) {
+                String line = rawLine.trim();
+                if (line.startsWith("codec_name=")) {
+                    String codec = line.substring("codec_name=".length()).trim();
+                    isVp9 = "vp9".equalsIgnoreCase(codec);
+                } else if (line.startsWith("width=")) {
                     try {
-                        double sec = Double.parseDouble(val);
-                        if (sec > 0.0) {
-                            durationUs = (long) (sec * 1_000_000.0);
-                            break;
-                        }
+                        width = Math.max(2, Integer.parseInt(line.substring("width=".length()).trim()));
                     } catch (NumberFormatException ignored) {}
+                } else if (line.startsWith("height=")) {
+                    try {
+                        height = Math.max(2, Integer.parseInt(line.substring("height=".length()).trim()));
+                    } catch (NumberFormatException ignored) {}
+                } else if (line.startsWith("duration=") && durationUs <= 0L) {
+                    String val = line.substring("duration=".length()).trim();
+                    if (!val.isEmpty() && !"N/A".equalsIgnoreCase(val)) {
+                        try {
+                            double sec = Double.parseDouble(val);
+                            if (sec > 0.0) {
+                                durationUs = (long) (sec * 1_000_000.0);
+                            }
+                        } catch (NumberFormatException ignored) {}
+                    }
                 }
             }
             // Clamp huge 4K videos for responsive desktop preview
@@ -137,15 +147,29 @@ public class VideoFrameDecoder {
     private byte[] decodeSingleFrameRgba(long timeUs) {
         try {
             double sec = timeUs / 1_000_000.0;
-            ProcessBuilder pb = new ProcessBuilder(
-                    FfmpegLocator.ffmpeg(), "-v", "error",
-                    "-ss", String.format(Locale.US, "%.3f", sec),
-                    "-i", sourceFile.getAbsolutePath(),
-                    "-frames:v", "1",
-                    "-vf", "vflip,scale=" + width + ":" + height,
-                    "-f", "rawvideo",
-                    "-pix_fmt", "rgba",
-                    "pipe:1");
+            java.util.List<String> cmd = new java.util.ArrayList<>();
+            cmd.add(FfmpegLocator.ffmpeg());
+            cmd.add("-v");
+            cmd.add("error");
+            cmd.add("-ss");
+            cmd.add(String.format(Locale.US, "%.3f", sec));
+            if (isVp9) {
+                // Force libvpx-vp9 so WebM YUVA420p BlockAdditional alpha planes decode into RGBA
+                cmd.add("-c:v");
+                cmd.add("libvpx-vp9");
+            }
+            cmd.add("-i");
+            cmd.add(sourceFile.getAbsolutePath());
+            cmd.add("-frames:v");
+            cmd.add("1");
+            cmd.add("-vf");
+            cmd.add("vflip,scale=" + width + ":" + height);
+            cmd.add("-f");
+            cmd.add("rawvideo");
+            cmd.add("-pix_fmt");
+            cmd.add("rgba");
+            cmd.add("pipe:1");
+            ProcessBuilder pb = new ProcessBuilder(cmd);
             Process p = pb.start();
             ByteArrayOutputStream baos = new ByteArrayOutputStream(width * height * 4);
             try (InputStream is = p.getInputStream()) {

@@ -389,7 +389,7 @@ public class RenderQueueManager {
         if (item.state == ItemState.DOWNLOADING) return;
 
         item.state = ItemState.DOWNLOADING;
-        item.statusText = "Downloading MP4...";
+        item.statusText = "Downloading video...";
         item.error = "";
         Thread t = new Thread(() -> performDownload(item), "AveeRemoteManualDownload");
         t.setDaemon(true);
@@ -477,7 +477,7 @@ public class RenderQueueManager {
 
                 @Override
                 public void onCompleted(String outputPath) {
-                    item.statusText = "Finalizing MP4...";
+                    item.statusText = "Finalizing video...";
                 }
 
                 @Override
@@ -667,7 +667,7 @@ public class RenderQueueManager {
                 item.progressFraction = 1f;
                 if (item.autoDownload) {
                     item.state = ItemState.DOWNLOADING;
-                    item.statusText = "Downloading MP4 from server...";
+                    item.statusText = "Downloading video from server...";
                     performDownload(item);
                 } else {
                     item.state = ItemState.COMPLETED;
@@ -702,10 +702,10 @@ public class RenderQueueManager {
                         item.downloadedBytes = dl;
                         item.downloadTotalBytes = total;
                         if (total > 0) {
-                            item.statusText = String.format(Locale.US, "Downloading MP4... %.0f%%",
+                            item.statusText = String.format(Locale.US, "Downloading video... %.0f%%",
                                     Math.min(100f, (dl * 100f) / total));
                         } else {
-                            item.statusText = String.format(Locale.US, "Downloading MP4... %.1f MB",
+                            item.statusText = String.format(Locale.US, "Downloading video... %.1f MB",
                                     dl / (1024.0 * 1024.0));
                         }
                     });

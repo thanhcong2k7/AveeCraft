@@ -324,14 +324,25 @@ public class AveeSceneService {
         if (p.has("width") && p.has("height")) {
             host.setPreviewSize(p.getInt("width"), p.getInt("height"));
         }
-        if (highlight && host.getRendererCore() != null) {
-            host.getRendererCore().triggerHighlightByIndices(host.getSelectedCompIdx(), host.getSelectedElemIdx());
+        boolean hasTransparentOverride = p.has("transparent");
+        boolean prevTransparent = host.isTransparentBackground();
+        if (hasTransparentOverride) {
+            host.setTransparentBackground(p.optBoolean("transparent", false));
         }
-        BufferedImage raw = host.capturePreviewImage(advanceFrames, timeMs);
-        if (raw == null) {
-            throw new IllegalStateException("Failed to capture preview framebuffer");
+        try {
+            if (highlight && host.getRendererCore() != null) {
+                host.getRendererCore().triggerHighlightByIndices(host.getSelectedCompIdx(), host.getSelectedElemIdx());
+            }
+            BufferedImage raw = host.capturePreviewImage(advanceFrames, timeMs);
+            if (raw == null) {
+                throw new IllegalStateException("Failed to capture preview framebuffer");
+            }
+            return encodeImageResponse(raw, maxWidth, savePath, "preview");
+        } finally {
+            if (hasTransparentOverride) {
+                host.setTransparentBackground(prevTransparent);
+            }
         }
-        return encodeImageResponse(raw, maxWidth, savePath, "preview");
     }
 
     private void handleScreenshotWindow(JSONObject p, CompletableFuture<JSONObject> resultFuture) {

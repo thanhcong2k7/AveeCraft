@@ -47,4 +47,8 @@ public interface SceneHost {
     BufferedImage capturePreviewImage(int advanceFrames, long seekMs);
 
     void captureWindowImageAsync(CompletableFuture<BufferedImage> future);
+
+    default void setTransparentBackground(boolean transparent) {}
+
+    default boolean isTransparentBackground() { return false; }
 }

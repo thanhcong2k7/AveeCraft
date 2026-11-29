@@ -9,6 +9,7 @@ import com.daaw.avee.PlayerCore;
 import com.daaw.avee.comp.Visualizer.CustomComposition;
 import com.daaw.avee.comp.Visualizer.CustomScene;
 import com.daaw.avee.comp.Visualizer.Elements.Composition;
+import com.daaw.avee.comp.Visualizer.Graphic.AlphaUnpremultiplyPass;
 import com.daaw.avee.comp.Visualizer.Graphic.GraphicsUtils;
 import com.daaw.avee.comp.Visualizer.Graphic.RendererCore;
 import com.daaw.avee.editor.DesktopAudioEngine;
@@ -37,6 +38,9 @@ public class HeadlessSceneHost implements SceneHost, AutoCloseable {
     private long window = 0L;
     private int fbo = 0;
     private int tex = 0;
+    private int rawFbo = 0;
+    private int rawTex = 0;
+    private final AlphaUnpremultiplyPass alphaPass = new AlphaUnpremultiplyPass();
     private int previewW = 1280;
     private int previewH = 720;
 
@@ -114,33 +118,44 @@ public class HeadlessSceneHost implements SceneHost, AutoCloseable {
     }
 
     private void ensureFbo(int w, int h) {
-        if (fbo != 0 && previewW == w && previewH == h) return;
-        if (fbo != 0) {
-            GL30.glDeleteFramebuffers(fbo);
-            fbo = 0;
-        }
-        if (tex != 0) {
-            GL11.glDeleteTextures(tex);
-            tex = 0;
-        }
+        if (fbo != 0 && rawFbo != 0 && previewW == w && previewH == h) return;
+        deleteFbos();
         previewW = w;
         previewH = h;
-        tex = GL11.glGenTextures();
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex);
+        tex = createRgbaTex(w, h);
+        fbo = createFboForTex(tex);
+        rawTex = createRgbaTex(w, h);
+        rawFbo = createFboForTex(rawTex);
+        if (rendererCore != null) {
+            rendererCore.onSurfaceChanged(null, w, h);
+        }
+    }
+
+    private int createRgbaTex(int w, int h) {
+        int t = GL11.glGenTextures();
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, t);
         GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+        return t;
+    }
 
-        fbo = GL30.glGenFramebuffers();
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
-        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, tex, 0);
+    private int createFboForTex(int t) {
+        int f = GL30.glGenFramebuffers();
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, f);
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, t, 0);
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-        if (rendererCore != null) {
-            rendererCore.onSurfaceChanged(null, w, h);
-        }
+        return f;
+    }
+
+    private void deleteFbos() {
+        if (fbo != 0) { GL30.glDeleteFramebuffers(fbo); fbo = 0; }
+        if (tex != 0) { GL11.glDeleteTextures(tex); tex = 0; }
+        if (rawFbo != 0) { GL30.glDeleteFramebuffers(rawFbo); rawFbo = 0; }
+        if (rawTex != 0) { GL11.glDeleteTextures(rawTex); rawTex = 0; }
     }
 
     @Override
@@ -264,20 +279,37 @@ public class HeadlessSceneHost implements SceneHost, AutoCloseable {
     }
 
     @Override
+    public void setTransparentBackground(boolean transparent) {
+        if (rendererCore != null) {
+            rendererCore.setTransparentBackground(transparent);
+        }
+    }
+
+    @Override
+    public boolean isTransparentBackground() {
+        return rendererCore != null && rendererCore.isTransparentBackground();
+    }
+
+    @Override
     public BufferedImage capturePreviewImage(int advanceFrames, long seekMs) {
         ensureFbo(previewW, previewH);
         if (seekMs >= 0L) {
             audioEngine.stepOfflineFrame(seekMs, 0.016f);
         }
+        boolean transparent = rendererCore != null && rendererCore.isTransparentBackground();
+        int targetFbo = transparent ? rawFbo : fbo;
         int steps = Math.max(1, Math.min(120, advanceFrames));
         for (int i = 0; i < steps; i++) {
             Looper.drainMainQueue();
             audioEngine.tickFrame(0.016f);
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
-            GLES20.setRedirectFramebuffer0(fbo);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, targetFbo);
+            GLES20.setRedirectFramebuffer0(targetFbo);
             rendererCore.onDrawFrame(null);
             GLES20.setRedirectFramebuffer0(0);
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+        if (transparent) {
+            alphaPass.blit(rawTex, fbo, previewW, previewH, false);
         }
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
         Bitmap bmp = GraphicsUtils.savePixels(0, 0, previewW, previewH, null);
@@ -301,14 +333,8 @@ public class HeadlessSceneHost implements SceneHost, AutoCloseable {
         try {
             runOnGlThread(() -> {
                 if (audioEngine != null) audioEngine.shutdown();
-                if (fbo != 0) {
-                    GL30.glDeleteFramebuffers(fbo);
-                    fbo = 0;
-                }
-                if (tex != 0) {
-                    GL11.glDeleteTextures(tex);
-                    tex = 0;
-                }
+                alphaPass.dispose();
+                deleteFbos();
                 if (window != 0L) {
                     GLFW.glfwDestroyWindow(window);
                     window = 0L;

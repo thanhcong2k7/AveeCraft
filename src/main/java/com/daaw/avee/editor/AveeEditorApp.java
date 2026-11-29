@@ -13,6 +13,7 @@ import com.daaw.avee.comp.Visualizer.CustomScene;
 import com.daaw.avee.comp.Visualizer.Elements.Base.Element;
 import com.daaw.avee.comp.Visualizer.Elements.Composition;
 import com.daaw.avee.comp.Visualizer.Elements.ElementsFactory;
+import com.daaw.avee.comp.Visualizer.Graphic.AlphaUnpremultiplyPass;
 import com.daaw.avee.comp.Visualizer.Graphic.GraphicsUtils;
 import com.daaw.avee.comp.Visualizer.Graphic.RendererCore;
 import com.daaw.avee.mcp.AveeSceneService;
@@ -163,6 +164,12 @@ public class AveeEditorApp extends Application implements SceneHost {
     private int previewTex = 0;
     private int fboW = 0;
     private int fboH = 0;
+    private int previewRawFbo = 0;
+    private int previewRawTex = 0;
+    private int rawFboW = 0;
+    private int rawFboH = 0;
+    private final AlphaUnpremultiplyPass alphaPass = new AlphaUnpremultiplyPass();
+    private final ImBoolean transparentBgChk = new ImBoolean(false);
 
     private String statusMessage = "Ready";
     private File currentProjectFile = null;
@@ -395,12 +402,18 @@ public class AveeEditorApp extends Application implements SceneHost {
                 exportDialog.isExporting(),
                 pendingWindowScreenshot != null);
         if (renderPreview) {
+            boolean transparentBg = transparentBgChk.get();
+            rendererCore.setTransparentBackground(transparentBg);
             ensurePreviewFbo(previewW, previewH);
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previewFbo);
-            GLES20.setRedirectFramebuffer0(previewFbo);
+            int targetFbo = transparentBg ? previewRawFbo : previewFbo;
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, targetFbo);
+            GLES20.setRedirectFramebuffer0(targetFbo);
             rendererCore.onDrawFrame(null);
             GLES20.setRedirectFramebuffer0(0);
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            if (transparentBg) {
+                alphaPass.blit(previewRawTex, previewFbo, previewW, previewH, false);
+            }
             audioEngine.setLatestStats(rendererCore.getFrameStats());
             updateTemplatePreviewsIncremental(nowNs);
         } else if (activePage == AppPage.EXPORT || exportDialog.isExporting()) {
@@ -438,34 +451,48 @@ public class AveeEditorApp extends Application implements SceneHost {
             GL11.glDeleteTextures(aboutIconTex);
             aboutIconTex = 0;
         }
+        alphaPass.dispose();
         deleteThumbFbo();
         deletePreviewFbo();
         super.postRun();
     }
 
     private void ensurePreviewFbo(int w, int h) {
-        if (previewFbo != 0 && fboW == w && fboH == h) return;
+        if (previewFbo != 0 && previewRawFbo != 0 && fboW == w && fboH == h && rawFboW == w && rawFboH == h) return;
         deletePreviewFbo();
 
-        previewTex = GL11.glGenTextures();
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, previewTex);
+        previewTex = createPreviewRgbaTexture(w, h);
+        previewFbo = createPreviewFboForTex(previewTex);
+        previewRawTex = createPreviewRgbaTexture(w, h);
+        previewRawFbo = createPreviewFboForTex(previewRawTex);
+
+        fboW = w;
+        fboH = h;
+        rawFboW = w;
+        rawFboH = h;
+        if (rendererCore != null) {
+            rendererCore.onSurfaceChanged(null, w, h);
+        }
+    }
+
+    private int createPreviewRgbaTexture(int w, int h) {
+        int tex = GL11.glGenTextures();
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex);
         GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+        return tex;
+    }
 
-        previewFbo = GL30.glGenFramebuffers();
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previewFbo);
-        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, previewTex, 0);
+    private int createPreviewFboForTex(int tex) {
+        int fbo = GL30.glGenFramebuffers();
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, tex, 0);
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-
-        fboW = w;
-        fboH = h;
-        if (rendererCore != null) {
-            rendererCore.onSurfaceChanged(null, w, h);
-        }
+        return fbo;
     }
 
     private void deletePreviewFbo() {
@@ -477,7 +504,16 @@ public class AveeEditorApp extends Application implements SceneHost {
             GL11.glDeleteTextures(previewTex);
             previewTex = 0;
         }
+        if (previewRawFbo != 0) {
+            GL30.glDeleteFramebuffers(previewRawFbo);
+            previewRawFbo = 0;
+        }
+        if (previewRawTex != 0) {
+            GL11.glDeleteTextures(previewRawTex);
+            previewRawTex = 0;
+        }
         fboW = fboH = 0;
+        rawFboW = rawFboH = 0;
     }
 
     private void ensureThumbFbo(int w, int h) {
@@ -666,7 +702,7 @@ public class AveeEditorApp extends Application implements SceneHost {
             ImGui.pushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
             ImGui.begin("##ExportPageHost", expFlags);
             exportDialog.renderEmbeddedPage(currentScene, rendererCore, audioEngine, previewW, previewH,
-                    () -> activePage = AppPage.VISUALIZER);
+                    () -> activePage = AppPage.VISUALIZER, this::promptAndExportFramePng);
             ImGui.end();
             ImGui.popStyleVar(3);
         } else {
@@ -748,7 +784,7 @@ public class AveeEditorApp extends Application implements SceneHost {
     }
 
     private void openExportPage() {
-        exportDialog.prepareForPage(audioEngine);
+        exportDialog.prepareForPage(audioEngine, transparentBgChk.get());
         activePage = AppPage.EXPORT;
     }
 
@@ -1357,6 +1393,7 @@ public class AveeEditorApp extends Application implements SceneHost {
                 ImGui.separator();
                 ImGui.menuItem("Scene Hierarchy", null, showSceneHierarchy);
                 ImGui.menuItem("Property Inspector", null, showPropertyInspector);
+                ImGui.menuItem("Transparent Background (Alpha)", null, transparentBgChk);
                 if (ImGui.menuItem("Templates Gallery...")) {
                     templatePicker.open();
                 }
@@ -1749,11 +1786,15 @@ public class AveeEditorApp extends Application implements SceneHost {
             ImDrawList dl = ImGui.getWindowDrawList();
             dl.pushClipRect(canvasX0, canvasY0, canvasX0 + cW, canvasY0 + cH, true);
             dl.addRectFilled(canvasX0, canvasY0, canvasX0 + cW, canvasY0 + cH, ImGui.getColorU32(0.05f, 0.06f, 0.08f, 1.0f));
+            float imgX0 = canvasX0 + fitRect[0];
+            float imgY0 = canvasY0 + fitRect[1];
+            float imgX1 = imgX0 + fitRect[2];
+            float imgY1 = imgY0 + fitRect[3];
+            if (transparentBgChk.get()) {
+                drawTransparencyCheckerboard(dl, imgX0, imgY0, imgX1, imgY1, 14f);
+            }
             // Flip V (0 -> 1 bottom-to-top) for OpenGL FBO texture orientation in ImGui
-            dl.addImage(previewTex,
-                    canvasX0 + fitRect[0], canvasY0 + fitRect[1],
-                    canvasX0 + fitRect[0] + fitRect[2], canvasY0 + fitRect[1] + fitRect[3],
-                    0f, 1f, 1f, 0f);
+            dl.addImage(previewTex, imgX0, imgY0, imgX1, imgY1, 0f, 1f, 1f, 0f);
             dl.popClipRect();
         }
         ImGui.endChild();
@@ -1773,6 +1814,13 @@ public class AveeEditorApp extends Application implements SceneHost {
         hqBlurChk.set(audioEngine.isHighQualityBlur());
         if (ImGui.checkbox("HQ Blur", hqBlurChk)) {
             audioEngine.setHighQualityBlur(hqBlurChk.get());
+        }
+        if (availW >= 430f) {
+            ImGui.sameLine(0.0f, 8.0f);
+            ImGui.checkbox("Alpha BG", transparentBgChk);
+            if (ImGui.isItemHovered()) {
+                ImGui.setTooltip("Transparent background preview (hide opaque background Image layers to see alpha checkerboard).");
+            }
         }
 
         String zoomLabel = Math.round(previewZoom * 100.0f) + "%##zoomReset";
@@ -2014,17 +2062,63 @@ public class AveeEditorApp extends Application implements SceneHost {
         }
     }
 
+    private static void drawTransparencyCheckerboard(ImDrawList dl, float x0, float y0, float x1, float y1, float tile) {
+        int colA = ImGui.getColorU32(0.18f, 0.20f, 0.24f, 1.0f);
+        int colB = ImGui.getColorU32(0.28f, 0.30f, 0.35f, 1.0f);
+        dl.addRectFilled(x0, y0, x1, y1, colA);
+        int row = 0;
+        for (float y = y0; y < y1; y += tile, row++) {
+            float cy1 = Math.min(y + tile, y1);
+            int col = 0;
+            for (float x = x0; x < x1; x += tile, col++) {
+                if (((row + col) & 1) == 1) {
+                    dl.addRectFilled(x, y, Math.min(x + tile, x1), cy1, colB);
+                }
+            }
+        }
+    }
+
+    private void promptAndExportFramePng() {
+        File f = saveDialog("Save Preview Frame", "preview.png", new String[]{"*.png"}, "PNG Image (*.png)");
+        if (f != null) {
+            exportPreviewPng(ensureExt(f, ".png"));
+        }
+    }
+
     private void exportPreviewPng(File outFile) {
+        boolean restored = false;
         try {
+            boolean transparentBg = transparentBgChk.get();
+            rendererCore.setTransparentBackground(transparentBg);
+            if (previewFbo == 0 || previewRawFbo == 0) {
+                restored = (activePage != AppPage.VISUALIZER);
+                ensurePreviewFbo(previewW, previewH);
+                int targetFbo = transparentBg ? previewRawFbo : previewFbo;
+                for (int i = 0; i < 2; i++) {
+                    Looper.drainMainQueue();
+                    GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, targetFbo);
+                    GLES20.setRedirectFramebuffer0(targetFbo);
+                    rendererCore.onDrawFrame(null);
+                    GLES20.setRedirectFramebuffer0(0);
+                    GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+                }
+                if (transparentBg) {
+                    alphaPass.blit(previewRawTex, previewFbo, previewW, previewH, false);
+                }
+            }
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previewFbo);
             Bitmap bmp = GraphicsUtils.savePixels(0, 0, previewW, previewH, null);
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             try (FileOutputStream fos = new FileOutputStream(outFile)) {
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
             }
-            statusMessage = "Saved frame " + outFile.getName();
+            statusMessage = "Saved frame " + outFile.getName() + (transparentBg ? " (Alpha)" : "");
         } catch (Exception e) {
             statusMessage = "Frame export failed: " + e.getMessage();
+        } finally {
+            if (restored) {
+                deletePreviewFbo();
+            }
         }
     }
 
@@ -2664,20 +2758,41 @@ public class AveeEditorApp extends Application implements SceneHost {
     }
 
     @Override
+    public void setTransparentBackground(boolean transparent) {
+        transparentBgChk.set(transparent);
+        if (rendererCore != null) {
+            rendererCore.setTransparentBackground(transparent);
+        }
+    }
+
+    @Override
+    public boolean isTransparentBackground() {
+        return transparentBgChk.get();
+    }
+
+    @Override
     public BufferedImage capturePreviewImage(int advanceFrames, long seekMs) {
         if (seekMs >= 0L) {
             audioEngine.stepOfflineFrame(seekMs, 0.016f);
         }
+        boolean transparentBg = transparentBgChk.get();
+        if (rendererCore != null) {
+            rendererCore.setTransparentBackground(transparentBg);
+        }
         ensurePreviewFbo(previewW, previewH);
+        int targetFbo = transparentBg ? previewRawFbo : previewFbo;
         int steps = Math.max(1, Math.min(120, advanceFrames));
         for (int i = 0; i < steps; i++) {
             Looper.drainMainQueue();
             audioEngine.tickFrame(0.016f);
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previewFbo);
-            GLES20.setRedirectFramebuffer0(previewFbo);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, targetFbo);
+            GLES20.setRedirectFramebuffer0(targetFbo);
             rendererCore.onDrawFrame(null);
             GLES20.setRedirectFramebuffer0(0);
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+        if (transparentBg) {
+            alphaPass.blit(previewRawTex, previewFbo, previewW, previewH, false);
         }
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previewFbo);
         Bitmap bmp = GraphicsUtils.savePixels(0, 0, previewW, previewH, null);

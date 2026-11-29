@@ -144,6 +144,11 @@ public class GLES20 {
         traceErr("glBlendFunc(" + sfactor + "," + dfactor + ")");
     }
 
+    public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        GL14.glBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+        traceErr("glBlendFuncSeparate(" + srcRGB + "," + dstRGB + "," + srcAlpha + "," + dstAlpha + ")");
+    }
+
     public static void glBufferData(int target, int size, Buffer data, int usage) {
         if (data == null) {
             GL15.glBufferData(target, size, usage);

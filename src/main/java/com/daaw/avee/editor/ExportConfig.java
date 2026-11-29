@@ -43,12 +43,16 @@ public class ExportConfig {
             new PresetProfile("2160p 4K @60 35.0Mbps H", 3840, 2160, 60, 35.0f, 384.0f, true, 0)
     };
 
-    public static final String[] CODECS = {"H.264 (AVC)", "HEVC (H.265)"};
+    public static final String[] CODECS = {
+            "H.264 (AVC - .mp4)",
+            "HEVC (H.265 - .mp4)",
+            "VP9 (WebM - YUVA Alpha)"
+    };
     public static final String[] CODEC_PROFILES = {"High", "Main", "Baseline"};
 
     public int presetIndex = 1; // 1080p @60 by default
     public GpuBackend.GpuPreference gpuPreference = GpuBackend.GpuPreference.AUTO;
-    public int videoCodecIdx = 0;       // 0=H.264, 1=HEVC
+    public int videoCodecIdx = 0;       // 0=H.264, 1=HEVC, 2=VP9 (WebM)
     public int videoCodecProfileIdx = 0; // 0=High, 1=Main, 2=Baseline
 
     public String destinationDir = defaultExportDir();
@@ -61,6 +65,7 @@ public class ExportConfig {
     public float videoBitrateMbps = 18.0f;
     public boolean highQualityBlur = true;
     public boolean hideAppLogo = false;
+    public boolean transparentBackground = false;
 
     public boolean exportAudio = true;
     public boolean audioStereo = true;
@@ -97,17 +102,25 @@ public class ExportConfig {
         this.videoCodecProfileIdx = p.codecProfileIdx;
     }
 
+    public boolean isVp9() {
+        return videoCodecIdx == 2 || transparentBackground;
+    }
+
+    public String containerExtension() {
+        return isVp9() ? ".webm" : ".mp4";
+    }
+
     public File resolvedOutputFile() {
         String name = (filename == null || filename.trim().isEmpty()) ? "aveecraft_export" : filename.trim();
-        if (!name.toLowerCase().endsWith(".mp4")) {
-            name = name + ".mp4";
+        String lower = name.toLowerCase();
+        if (lower.endsWith(".mp4") || lower.endsWith(".webm")) {
+            name = name.substring(0, name.lastIndexOf('.'));
         }
         File dir = new File(destinationDir != null && !destinationDir.isEmpty() ? destinationDir : defaultExportDir());
         if (previewOnly) {
-            int dot = name.lastIndexOf('.');
-            name = (dot > 0 ? name.substring(0, dot) : name) + "_preview.mp4";
+            name = name + "_preview";
         }
-        return new File(dir, name);
+        return new File(dir, name + containerExtension());
     }
 
     public int normalizedWidth() {
@@ -141,6 +154,7 @@ public class ExportConfig {
         p.setProperty("videoBitrateMbps", String.valueOf(videoBitrateMbps));
         p.setProperty("highQualityBlur", String.valueOf(highQualityBlur));
         p.setProperty("hideAppLogo", String.valueOf(hideAppLogo));
+        p.setProperty("transparentBackground", String.valueOf(transparentBackground));
         p.setProperty("exportAudio", String.valueOf(exportAudio));
         p.setProperty("audioStereo", String.valueOf(audioStereo));
         p.setProperty("audioBitrateKbps", String.valueOf(audioBitrateKbps));
@@ -173,6 +187,7 @@ public class ExportConfig {
         c.videoBitrateMbps = Float.parseFloat(p.getProperty("videoBitrateMbps", "18.0"));
         c.highQualityBlur = Boolean.parseBoolean(p.getProperty("highQualityBlur", "true"));
         c.hideAppLogo = Boolean.parseBoolean(p.getProperty("hideAppLogo", "false"));
+        c.transparentBackground = Boolean.parseBoolean(p.getProperty("transparentBackground", "false"));
         c.exportAudio = Boolean.parseBoolean(p.getProperty("exportAudio", "true"));
         c.audioStereo = Boolean.parseBoolean(p.getProperty("audioStereo", "true"));
         c.audioBitrateKbps = Float.parseFloat(p.getProperty("audioBitrateKbps", "384.0"));
@@ -201,6 +216,7 @@ public class ExportConfig {
         c.videoBitrateMbps = videoBitrateMbps;
         c.highQualityBlur = highQualityBlur;
         c.hideAppLogo = hideAppLogo;
+        c.transparentBackground = transparentBackground;
         c.exportAudio = exportAudio;
         c.audioStereo = audioStereo;
         c.audioBitrateKbps = audioBitrateKbps;

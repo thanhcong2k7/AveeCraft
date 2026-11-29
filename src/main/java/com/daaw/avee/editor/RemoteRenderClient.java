@@ -139,11 +139,13 @@ public final class RemoteRenderClient {
         if (optionalInfo == null || optionalInfo.codecs.isEmpty()) {
             return desiredCodecIdx;
         }
-        String targetMime = desiredCodecIdx == 1 ? "hevc" : "avc";
+        String targetMime = desiredCodecIdx == 2 ? "vp9" : (desiredCodecIdx == 1 ? "hevc" : "avc");
         for (CodecInfo c : optionalInfo.codecs) {
             String mimeLower = c.mime.toLowerCase(Locale.US);
             String nameLower = c.name.toLowerCase(Locale.US);
-            if (mimeLower.contains(targetMime) || (desiredCodecIdx == 1 ? nameLower.contains("hevc") : nameLower.contains("264"))) {
+            if (mimeLower.contains(targetMime)
+                    || (desiredCodecIdx == 2 ? nameLower.contains("vp9")
+                    : (desiredCodecIdx == 1 ? nameLower.contains("hevc") : nameLower.contains("264")))) {
                 return c.index;
             }
         }
@@ -187,6 +189,7 @@ public final class RemoteRenderClient {
             fields.put("forceCompatibleWh", String.valueOf(cfg.forceCompatibleWH));
             fields.put("highQualityBlur", String.valueOf(cfg.highQualityBlur));
             fields.put("hideAppLogo", String.valueOf(cfg.hideAppLogo));
+            fields.put("transparentBackground", String.valueOf(cfg.transparentBackground));
             fields.put("mutePlayback", "true");
             fields.put("startMs", String.valueOf(startMs));
             fields.put("endMs", String.valueOf(endMs));

@@ -37,6 +37,11 @@ public class GpuBackend {
 
         public boolean hasLibx264;
         public boolean hasLibx265;
+        public boolean hasLibvpxVp9;
+        public boolean hasVp9Vaapi;
+        public boolean hasVp9Qsv;
+        public boolean hasLibopus;
+        public boolean hasLibvorbis;
     }
 
     private static volatile ProbeResult cachedProbe;
@@ -59,12 +64,17 @@ public class GpuBackend {
             encProc.waitFor();
             res.hasLibx264 = encText.contains("libx264");
             res.hasLibx265 = encText.contains("libx265");
+            res.hasLibvpxVp9 = encText.contains("libvpx-vp9");
+            res.hasLibopus = encText.contains("libopus");
+            res.hasLibvorbis = encText.contains("libvorbis");
             boolean listNvencH264 = encText.contains("h264_nvenc");
             boolean listNvencHevc = encText.contains("hevc_nvenc");
             boolean listVaapiH264 = encText.contains("h264_vaapi");
             boolean listVaapiHevc = encText.contains("hevc_vaapi");
+            boolean listVaapiVp9 = encText.contains("vp9_vaapi");
             boolean listQsvH264 = encText.contains("h264_qsv");
             boolean listQsvHevc = encText.contains("hevc_qsv");
+            boolean listQsvVp9 = encText.contains("vp9_qsv");
             boolean listAmfH264 = encText.contains("h264_amf");
             boolean listAmfHevc = encText.contains("hevc_amf");
 
@@ -126,12 +136,18 @@ public class GpuBackend {
             if (!isWin && listVaapiHevc && res.hasVaapiH264) {
                 res.hasVaapiHevc = testEncoder("-init_hw_device", "vaapi=va:" + res.vaapiNode, "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.05", "-vf", "format=nv12,hwupload", "-c:v", "hevc_vaapi", "-rc_mode", "CQP", "-qp", "20", "-f", "null", "-");
             }
+            if (!isWin && listVaapiVp9 && res.hasVaapiH264) {
+                res.hasVp9Vaapi = testEncoder("-init_hw_device", "vaapi=va:" + res.vaapiNode, "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.05", "-vf", "format=nv12,hwupload", "-c:v", "vp9_vaapi", "-rc_mode", "CQP", "-qp", "20", "-f", "null", "-");
+            }
             if (isWin && listQsvH264) {
                 res.hasQsvH264 = testEncoder("-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.05", "-c:v", "h264_qsv", "-f", "null", "-");
                 if (res.hasQsvH264) res.hasIntegrated = true;
             }
             if (isWin && listQsvHevc && res.hasQsvH264) {
                 res.hasQsvHevc = testEncoder("-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.05", "-c:v", "hevc_qsv", "-f", "null", "-");
+            }
+            if (isWin && listQsvVp9 && res.hasQsvH264) {
+                res.hasVp9Qsv = testEncoder("-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.05", "-c:v", "vp9_qsv", "-f", "null", "-");
             }
             if (isWin && listAmfH264) {
                 res.hasAmfH264 = testEncoder("-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.05", "-c:v", "h264_amf", "-f", "null", "-");

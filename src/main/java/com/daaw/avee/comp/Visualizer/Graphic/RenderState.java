@@ -52,6 +52,7 @@ public class RenderState implements IRenderState {
     public int overrideScreenWidth = 0;
     public int overrideScreenHeight = 0;
     private int currentBlendMode = -1;
+    private boolean transparentBackground = false;
     private FrameStats frameStats = new FrameStats();
     FrameBuffer boundFb = null;
     List<VFrameBuffer> renderedCompositions = new ArrayList();
@@ -298,6 +299,14 @@ public class RenderState implements IRenderState {
         this.logoTrigger = 0;
     }
 
+    public void setTransparentBackground(boolean z) {
+        this.transparentBackground = z;
+    }
+
+    public boolean isTransparentBackground() {
+        return this.transparentBackground;
+    }
+
     public void unsetBlendMode() {
         this.currentBlendMode = -1;
     }
@@ -314,17 +323,17 @@ public class RenderState implements IRenderState {
         }
         this.res.bufferRenderer.onFrameEnd(this);
         if (i == 0) {
-            GLES20.glBlendFunc(770, 771);
+            GLES20.glBlendFuncSeparate(770, 771, 1, 771);
         } else if (i == 1) {
-            GLES20.glBlendFunc(1, 769);
+            GLES20.glBlendFuncSeparate(1, 769, 1, 771);
         } else if (i == 2) {
-            GLES20.glBlendFunc(1, 1);
+            GLES20.glBlendFuncSeparate(1, 1, 1, 1);
         } else if (i == 3) {
-            GLES20.glBlendFunc(1, 0);
+            GLES20.glBlendFuncSeparate(1, 0, 1, 0);
         } else if (i == 4) {
-            GLES20.glBlendFunc(1, 771);
+            GLES20.glBlendFuncSeparate(1, 771, 1, 771);
         } else if (i == 5) {
-            GLES20.glBlendFunc(770, 1);
+            GLES20.glBlendFuncSeparate(770, 1, 1, 771);
         }
         this.currentBlendMode = i;
     }

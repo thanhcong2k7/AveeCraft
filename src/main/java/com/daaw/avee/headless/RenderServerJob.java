@@ -30,6 +30,7 @@ public class RenderServerJob {
     public boolean forceCompatibleWh = true;
     public boolean highQualityBlur = true;
     public boolean hideAppLogo = false;
+    public boolean transparentBackground = false;
     public boolean mutePlayback = true;
     public long startMs = 0L;
     public long endMs = 0L;
@@ -73,6 +74,7 @@ public class RenderServerJob {
             obj.put("forceCompatibleWh", forceCompatibleWh);
             obj.put("highQualityBlur", highQualityBlur);
             obj.put("hideAppLogo", hideAppLogo);
+            obj.put("transparentBackground", transparentBackground);
             obj.put("mutePlayback", mutePlayback);
             obj.put("startMs", startMs);
             obj.put("endMs", endMs);

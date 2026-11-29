@@ -14,6 +14,8 @@ import com.daaw.avee.comp.Visualizer.Graphic.GraphicsUtils;
 import com.daaw.avee.comp.Visualizer.Graphic.RendererCore;
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
@@ -945,6 +947,9 @@ public class EditorVerifier {
 
         // Part 12 verification: Headless Render Server CLI & unified Local/Remote Export Render Queue
         verifyPart12HeadlessServerAndRenderQueue(rc);
+
+        // Part 13 verification: Frame & Video alpha transparency + VP9 YUVA420p .webm export/decode
+        verifyPart13TransparencyAndVp9Yuva(rc, audio, w, h, fbo);
 
         System.out.println("ALL VERIFICATIONS PASSED (presets=" + testedPresets + ", video+audio+image+highlight+export+viz round-trip=OK)");
         audio.shutdown();
@@ -2402,5 +2407,254 @@ public class EditorVerifier {
                 throw new AssertionError("Missing MP4 ftyp header in " + mp4.getName());
             }
         }
+    }
+
+    private static void verifyPart13TransparencyAndVp9Yuva(RendererCore rc, DesktopAudioEngine audio,
+                                                             int w, int h, int fbo) throws Exception {
+        java.nio.file.Path tempRoot = java.nio.file.Files.createTempDirectory("avee_part13_");
+        File sampleAudio = tempRoot.resolve("music.mp3").toFile();
+        try (var is = EditorVerifier.class.getResourceAsStream("/samples/music.mp3")) {
+            if (is == null) throw new AssertionError("Missing /samples/music.mp3");
+            java.nio.file.Files.copy(is, sampleAudio.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        // 1) Frame transparency (PNG): translucent pure-red box over cleared alpha=0 background
+        CustomScene alphaScene = CustomScene.Create();
+        CustomComposition comp0 = alphaScene.createDataEntry();
+        comp0.putChildTypeValue("Composition");
+        CustomPropertiesList redBox = comp0.createDataEntry();
+        redBox.putChildTypeValue("Image");
+        redBox.putPropertyStringValue("customImage", "internalres:white");
+        redBox.putPropertyStringValue("blendMode", "Alpha");
+        redBox.putPropertyVec2fValue("position", new com.daaw.avee.Common.Vec2f(0.5f, 0.5f));
+        redBox.putPropertyVec2fValue("scale", new com.daaw.avee.Common.Vec2f(0.4f, 0.4f));
+        redBox.putPropertyArray4fValue("Color", new float[]{0.0f, 1.0f, 0.5f, 0.5f});
+
+        java.util.List<Object> holder = new java.util.LinkedList<>();
+        com.daaw.avee.comp.Visualizer.Elements.Composition.onRequest.subscribeWeak(
+                (com.daaw.avee.Common.Events.WeakEventR1.Handler<Object, Boolean>) o -> true, holder);
+        com.daaw.avee.comp.Visualizer.Elements.LogoMark2.onRequest.subscribeWeak(
+                (com.daaw.avee.Common.Events.WeakEventR1.Handler<Object, Boolean>) o -> true, holder);
+
+        int rawTex = GL11.glGenTextures();
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, rawTex);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (java.nio.ByteBuffer) null);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        int rawFbo = GL30.glGenFramebuffers();
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, rawFbo);
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, rawTex, 0);
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+
+        com.daaw.avee.comp.Visualizer.Graphic.AlphaUnpremultiplyPass alphaPass =
+                new com.daaw.avee.comp.Visualizer.Graphic.AlphaUnpremultiplyPass();
+        File pngFile = tempRoot.resolve("frame_alpha.png").toFile();
+        try {
+            rc.setTransparentBackground(true);
+            rc.setThemeElements(alphaScene);
+            for (int i = 0; i < 3; i++) {
+                Looper.drainMainQueue();
+                audio.tickFrame(0.016f);
+                GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, rawFbo);
+                GLES20.setRedirectFramebuffer0(rawFbo);
+                rc.onDrawFrame(null);
+                GLES20.setRedirectFramebuffer0(0);
+                GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            }
+            alphaPass.blit(rawTex, fbo, w, h, false);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+            Bitmap bmp = GraphicsUtils.savePixels(0, 0, w, h, null);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(pngFile)) {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            }
+        } finally {
+            rc.setTransparentBackground(false);
+            alphaPass.dispose();
+            GL30.glDeleteFramebuffers(rawFbo);
+            GL11.glDeleteTextures(rawTex);
+        }
+
+        java.awt.image.BufferedImage pngImg = javax.imageio.ImageIO.read(pngFile);
+        int cornerArgb = pngImg.getRGB(8, 8);
+        int cornerA = (cornerArgb >>> 24) & 0xFF;
+        int centerArgb = pngImg.getRGB(w / 2, h / 2);
+        int centerA = (centerArgb >>> 24) & 0xFF;
+        int centerR = (centerArgb >>> 16) & 0xFF;
+        int centerG = (centerArgb >>> 8) & 0xFF;
+        int centerB = centerArgb & 0xFF;
+        if (cornerA != 0 || centerA < 110 || centerA > 145 || centerR < 235 || centerG > 15 || centerB > 15) {
+            throw new AssertionError(String.format(Locale.US,
+                    "Transparent PNG pixel check failed: cornerA=%d center=(R=%d,G=%d,B=%d,A=%d)",
+                    cornerA, centerR, centerG, centerB, centerA));
+        }
+
+        // 2) VP9 YUVA420p .webm export + Opus audio + alpha_mode metadata check
+        File vizFile = tempRoot.resolve("alpha_scene.viz").toFile();
+        VizArchiveManager.saveViz(vizFile, alphaScene, rc);
+        File webmOut = tempRoot.resolve("vp9_yuva.webm").toFile();
+
+        ExportConfig vp9Cfg = new ExportConfig();
+        vp9Cfg.videoCodecIdx = 2;
+        vp9Cfg.transparentBackground = true;
+        vp9Cfg.width = 320;
+        vp9Cfg.height = 180;
+        vp9Cfg.forceCompatibleWH = false;
+        vp9Cfg.fps = 15;
+        vp9Cfg.videoBitrateMbps = 2.0f;
+        vp9Cfg.exportAudio = true;
+        vp9Cfg.audioPath = sampleAudio.getAbsolutePath();
+        vp9Cfg.startMs = 0L;
+        vp9Cfg.endMs = 1000L;
+        vp9Cfg.hideAppLogo = true;
+        vp9Cfg.gpuPreference = GpuBackend.GpuPreference.CPU;
+        vp9Cfg.vizPath = vizFile.getAbsolutePath();
+        vp9Cfg.outFilePath = webmOut.getAbsolutePath();
+        File vp9CfgFile = tempRoot.resolve("vp9_export.properties").toFile();
+        vp9Cfg.saveTo(vp9CfgFile);
+        String javaBin = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
+        String cp = System.getProperty("java.class.path");
+        Process wp = new ProcessBuilder(javaBin, "-cp", cp, "com.daaw.avee.editor.ExportWorker", vp9CfgFile.getAbsolutePath())
+                .redirectErrorStream(true).start();
+        String vp9WorkerLog = new String(wp.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int rcExit = wp.waitFor();
+        if (rcExit != 0 || !webmOut.isFile() || webmOut.length() < 1024L) {
+            throw new AssertionError("VP9 YUVA export failed rc=" + rcExit + " size=" + webmOut.length() + "\n" + vp9WorkerLog);
+        }
+
+        Process probeProc = new ProcessBuilder(
+                FfmpegLocator.ffprobe(), "-v", "error",
+                "-show_entries", "stream=codec_name",
+                "-show_entries", "stream_tags=alpha_mode",
+                "-of", "default=noprint_wrappers=1",
+                webmOut.getAbsolutePath())
+                .redirectErrorStream(true).start();
+        String probeOut = new String(probeProc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String probeLower = probeOut.toLowerCase(Locale.US);
+        probeProc.waitFor();
+        if (!probeLower.contains("codec_name=vp9")
+                || !probeLower.contains("tag:alpha_mode=1")
+                || !(probeLower.contains("codec_name=opus") || probeLower.contains("codec_name=vorbis"))) {
+            throw new AssertionError("Unexpected ffprobe output for VP9 YUVA WebM:\n" + probeOut);
+        }
+
+        Process decProc = new ProcessBuilder(
+                FfmpegLocator.ffmpeg(), "-v", "error",
+                "-c:v", "libvpx-vp9",
+                "-i", webmOut.getAbsolutePath(),
+                "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1")
+                .start();
+        byte[] decodedFrame = decProc.getInputStream().readAllBytes();
+        int decRc = decProc.waitFor();
+        if (decRc != 0 || decodedFrame.length < 320 * 180 * 4) {
+            throw new AssertionError("libvpx-vp9 decode failed rc=" + decRc + " bytes=" + decodedFrame.length);
+        }
+        int decCornerOff = (8 * 320 + 8) * 4;
+        int decCornerA = decodedFrame[decCornerOff + 3] & 0xFF;
+        int decCenterOff = (90 * 320 + 160) * 4;
+        int decCenterR = decodedFrame[decCenterOff] & 0xFF;
+        int decCenterA = decodedFrame[decCenterOff + 3] & 0xFF;
+        if (decCornerA > 4 || decCenterA < 100 || decCenterA > 155 || decCenterR < 210) {
+            throw new AssertionError(String.format(Locale.US,
+                    "VP9 YUVA decoded pixel check failed: cornerA=%d center=(R=%d,A=%d)",
+                    decCornerA, decCenterR, decCenterA));
+        }
+
+        // 3) VideoFrameDecoder + VideoElement compositing VP9 YUVA overlay over solid green background
+        CustomScene overlayScene = CustomScene.Create();
+        CustomComposition oComp = overlayScene.createDataEntry();
+        oComp.putChildTypeValue("Composition");
+
+        CustomPropertiesList greenBg = oComp.createDataEntry();
+        greenBg.putChildTypeValue("Image");
+        greenBg.putPropertyStringValue("customImage", "internalres:white");
+        greenBg.putPropertyStringValue("blendMode", "Alpha");
+        greenBg.putPropertyVec2fValue("position", new com.daaw.avee.Common.Vec2f(0.5f, 0.5f));
+        greenBg.putPropertyVec2fValue("scale", new com.daaw.avee.Common.Vec2f(2.0f, 2.0f));
+        greenBg.putPropertyArray4fValue("Color", new float[]{0.3333f, 1.0f, 0.5f, 1.0f});
+
+        CustomPropertiesList vp9Layer = oComp.createDataEntry();
+        vp9Layer.putChildTypeValue("Video");
+        vp9Layer.putPropertyStringValue("customVideo", webmOut.getAbsolutePath());
+        vp9Layer.putPropertyStringValue("blendMode", "Alpha");
+        vp9Layer.putPropertyBoolValue("syncToTrack", false);
+        vp9Layer.putPropertyVec2fValue("position", new com.daaw.avee.Common.Vec2f(0.5f, 0.5f));
+        vp9Layer.putPropertyVec2fValue("scale", new com.daaw.avee.Common.Vec2f(1.0f, 1.0f));
+        vp9Layer.putPropertyBoolValue("keepAspectRatio", false);
+
+        rc.setThemeElements(overlayScene);
+        Bitmap compBmp = null;
+        for (int i = 0; i < 3; i++) {
+            Looper.drainMainQueue();
+            audio.stepOfflineFrame(100L, 0.016f);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+            GLES20.setRedirectFramebuffer0(fbo);
+            rc.onDrawFrame(null);
+            GLES20.setRedirectFramebuffer0(0);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+        compBmp = GraphicsUtils.savePixels(0, 0, w, h, null);
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+
+        int bgPx = compBmp.getPixel(180, 20);
+        int bgR = (bgPx >>> 16) & 0xFF;
+        int bgG = (bgPx >>> 8) & 0xFF;
+        int ovPx = compBmp.getPixel(w / 2, h / 2);
+        int ovR = (ovPx >>> 16) & 0xFF;
+        int ovG = (ovPx >>> 8) & 0xFF;
+        int ovB = ovPx & 0xFF;
+        if (bgG < 220 || bgR > 35 || ovR < 90 || ovG < 90 || ovB > 40) {
+            throw new AssertionError(String.format(Locale.US,
+                    "VP9 YUVA VideoElement overlay check failed: bg=(R=%d,G=%d) center=(R=%d,G=%d,B=%d)",
+                    bgR, bgG, ovR, ovG, ovB));
+        }
+
+        // 4) Remote Headless Server + RenderQueueManager VP9 WebM E2E check
+        File srvJobsDir = tempRoot.resolve("srv_jobs").toFile();
+        File qStagingDir = tempRoot.resolve("q_stage").toFile();
+        File srvOutDir = tempRoot.resolve("srv_out").toFile();
+        try (com.daaw.avee.headless.AveeHeadlessServer server = new com.daaw.avee.headless.AveeHeadlessServer(
+                "127.0.0.1", 0, srvJobsDir, GpuBackend.GpuPreference.CPU, "")) {
+            server.start();
+            String baseUrl = "http://127.0.0.1:" + server.getBoundPort();
+            RenderQueueManager queue = new RenderQueueManager(qStagingDir);
+            try {
+                rc.setThemeElements(alphaScene);
+                ExportConfig qCfg = vp9Cfg.copy();
+                qCfg.destinationDir = srvOutDir.getAbsolutePath();
+                qCfg.filename = "server_vp9";
+                qCfg.endMs = 600L;
+                RenderQueueManager.QueueItem item = queue.enqueue(
+                        alphaScene, rc, qCfg, RenderEndpointStore.TargetMode.SERVER, baseUrl, "", true);
+                long deadline = System.currentTimeMillis() + 60_000L;
+                while (System.currentTimeMillis() < deadline && !item.isTerminal()) {
+                    Thread.sleep(200L);
+                }
+                if (item.state != RenderQueueManager.ItemState.COMPLETED) {
+                    throw new AssertionError("Remote VP9 WebM queue item failed: " + item.state + " err=" + item.error);
+                }
+                File srvWebm = item.localOutputFile;
+                if (srvWebm == null || !srvWebm.isFile() || !srvWebm.getName().endsWith(".webm") || srvWebm.length() < 512L) {
+                    throw new AssertionError("Missing remote VP9 WebM output: " + srvWebm);
+                }
+                byte[] ebml = new byte[4];
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(srvWebm)) {
+                    if (fis.read(ebml) < 4
+                            || (ebml[0] & 0xFF) != 0x1A
+                            || (ebml[1] & 0xFF) != 0x45
+                            || (ebml[2] & 0xFF) != 0xDF
+                            || (ebml[3] & 0xFF) != 0xA3) {
+                        throw new AssertionError("Remote server_vp9.webm missing WebM EBML header");
+                    }
+                }
+            } finally {
+                queue.shutdown();
+            }
+        }
+
+        System.out.println("Part 13 verification OK (transparent PNG cornerA=" + cornerA
+                + " straightR=" + centerR + " centerA=" + centerA
+                + ", VP9 yuva420p .webm+Opus encode/decode & VideoElement overlay OK)");
     }
 }

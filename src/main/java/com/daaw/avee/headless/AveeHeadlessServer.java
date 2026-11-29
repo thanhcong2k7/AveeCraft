@@ -236,7 +236,7 @@ public class AveeHeadlessServer implements AutoCloseable {
 
             ExportConfig cfg = new ExportConfig();
             cfg.gpuPreference = job.gpuPreference != null ? job.gpuPreference : defaultGpu;
-            cfg.videoCodecIdx = job.videoCodecIndex == 1 ? 1 : 0;
+            cfg.videoCodecIdx = job.videoCodecIndex == 2 ? 2 : (job.videoCodecIndex == 1 ? 1 : 0);
             cfg.videoCodecProfileIdx = Math.max(0, Math.min(2, job.videoCodecProfile));
             cfg.destinationDir = job.jobDir.getAbsolutePath();
             cfg.filename = UtilsFileSys.extractFilenameWithoutExt(job.outputName);
@@ -247,6 +247,7 @@ public class AveeHeadlessServer implements AutoCloseable {
             cfg.videoBitrateMbps = Math.max(0.1f, Math.min(90.0f, job.videoBitrateMbps));
             cfg.highQualityBlur = job.highQualityBlur;
             cfg.hideAppLogo = job.hideAppLogo;
+            cfg.transparentBackground = job.transparentBackground;
             cfg.exportAudio = job.exportAudio && (job.audioFile != null && job.audioFile.isFile());
             cfg.audioStereo = job.audioChannels != 1;
             cfg.audioBitrateKbps = Math.max(32.0f, Math.min(512.0f, job.audioBitrateKbps));
@@ -709,6 +710,10 @@ public class AveeHeadlessServer implements AutoCloseable {
             job.forceCompatibleWh = parseBoolField(textFields, "forceCompatibleWh", true);
             job.highQualityBlur = parseBoolField(textFields, "highQualityBlur", true);
             job.hideAppLogo = parseBoolField(textFields, "hideAppLogo", false);
+            job.transparentBackground = parseBoolField(textFields, "transparentBackground", false);
+            if (job.transparentBackground && job.videoCodecIndex != 2) {
+                job.videoCodecIndex = 2;
+            }
             job.mutePlayback = parseBoolField(textFields, "mutePlayback", true);
             job.startMs = parseLongField(textFields, "startMs", 0L, 0L, Long.MAX_VALUE);
             job.endMs = parseLongField(textFields, "endMs", 0L, 0L, Long.MAX_VALUE);
@@ -731,9 +736,12 @@ public class AveeHeadlessServer implements AutoCloseable {
             }
             String safeBase = UtilsFileSys.fixToValidFilename(requestedName.trim());
             if (safeBase.isEmpty()) safeBase = "export_" + jobId;
-            if (!safeBase.toLowerCase(Locale.US).endsWith(".mp4")) {
-                safeBase = safeBase + ".mp4";
+            String lowerOut = safeBase.toLowerCase(Locale.US);
+            if (lowerOut.endsWith(".mp4") || lowerOut.endsWith(".webm")) {
+                safeBase = safeBase.substring(0, safeBase.lastIndexOf('.'));
             }
+            String ext = (job.videoCodecIndex == 2 || job.transparentBackground) ? ".webm" : ".mp4";
+            safeBase = safeBase + ext;
             job.outputName = safeBase;
             job.outputFile = new File(jobDir, safeBase);
 
@@ -751,7 +759,7 @@ public class AveeHeadlessServer implements AutoCloseable {
             sendJson(out, 404, errorJson("Rendered file not found"));
             return;
         }
-        streamFileWithRange(job.outputFile, job.outputName, "video/mp4", headers, out);
+        streamFileWithRange(job.outputFile, job.outputName, guessContentType(job.outputName), headers, out);
     }
 
     private void handleFsList(Map<String, String> queryParams, OutputStream out) throws Exception {
@@ -1074,6 +1082,7 @@ public class AveeHeadlessServer implements AutoCloseable {
             JSONArray codecs = new JSONArray();
             codecs.put(new JSONObject().put("index", 0).put("name", ExportConfig.CODECS[0]).put("mime", "video/avc"));
             codecs.put(new JSONObject().put("index", 1).put("name", ExportConfig.CODECS[1]).put("mime", "video/hevc"));
+            codecs.put(new JSONObject().put("index", 2).put("name", ExportConfig.CODECS[2]).put("mime", "video/x-vnd.on2.vp9"));
             info.put("codecs", codecs);
             info.put("defaultCodecIndex", 0);
 

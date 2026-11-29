@@ -111,7 +111,11 @@ public class RootElement extends ElementGroup<Composition, CustomComposition, Cu
 
     void renderToFrameBuffer(RenderState renderState, VFrameBuffer vFrameBuffer, FrameBuffer frameBuffer) {
         super.onRender(renderState, vFrameBuffer);
-        GLES20.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        if (renderState.isTransparentBackground()) {
+            GLES20.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        } else {
+            GLES20.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        }
         GLES20.glClear(16640);
         setupFrameBuffer(renderState);
         renderChilds(renderState, vFrameBuffer);
