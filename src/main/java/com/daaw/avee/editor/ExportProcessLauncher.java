@@ -99,12 +99,31 @@ public final class ExportProcessLauncher {
         extra.add(cfgFile.getAbsolutePath());
         List<String> cmd = buildAppJavaCommand("com.daaw.avee.editor.ExportWorker", "--export", extra);
 
+        String osLower = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        boolean isWin = osLower.contains("win");
+        boolean isMac = osLower.contains("mac");
+        boolean linuxHeadless = !isWin && !isMac && isBlank(System.getenv("DISPLAY")) && isBlank(System.getenv("WAYLAND_DISPLAY"));
+        if (linuxHeadless) {
+            String xvfbRun = findExecutableOnPath("xvfb-run");
+            if (xvfbRun != null) {
+                List<String> wrapped = new ArrayList<>(cmd.size() + 4);
+                wrapped.add(xvfbRun);
+                wrapped.add("-a");
+                wrapped.add("-s");
+                wrapped.add("-screen 0 640x360x24");
+                wrapped.addAll(cmd);
+                cmd = wrapped;
+            }
+        }
+
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
-        boolean isWin = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
         GpuBackend.ProbeResult probe = GpuBackend.probe();
         GpuBackend.GpuPreference eff = GpuBackend.resolveEffectiveGpu(cfg.gpuPreference, probe);
         if (!isWin) {
+            if (linuxHeadless && (eff == GpuBackend.GpuPreference.CPU || !hasDriRenderNode())) {
+                pb.environment().putIfAbsent("LIBGL_ALWAYS_SOFTWARE", "1");
+            }
             if (eff == GpuBackend.GpuPreference.EXTERNAL) {
                 pb.environment().put("__NV_PRIME_RENDER_OFFLOAD", "1");
                 pb.environment().put("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
@@ -168,5 +187,43 @@ public final class ExportProcessLauncher {
         handle[0] = new RunningExport(proc, cfgFile, reader);
         reader.start();
         return handle[0];
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.trim().isEmpty();
+    }
+
+    private static String findExecutableOnPath(String name) {
+        String path = System.getenv("PATH");
+        if (path != null && !path.isEmpty()) {
+            for (String dir : path.split(File.pathSeparator)) {
+                if (dir == null || dir.isEmpty()) continue;
+                File f = new File(dir, name);
+                if (f.isFile() && f.canExecute()) {
+                    return f.getAbsolutePath();
+                }
+            }
+        }
+        for (String fallback : new String[]{"/usr/bin/" + name, "/usr/local/bin/" + name}) {
+            File f = new File(fallback);
+            if (f.isFile() && f.canExecute()) {
+                return f.getAbsolutePath();
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasDriRenderNode() {
+        File dri = new File("/dev/dri");
+        if (!dri.isDirectory()) return false;
+        File[] nodes = dri.listFiles();
+        if (nodes == null) return false;
+        for (File n : nodes) {
+            String nm = n.getName();
+            if (nm.startsWith("renderD") || nm.startsWith("card")) {
+                return true;
+            }
+        }
+        return false;
     }
 }

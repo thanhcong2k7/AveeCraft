@@ -141,7 +141,7 @@ Architecture: ${DEB_ARCH}
 Maintainer: AveeCraft <noreply@github.com>
 Installed-Size: ${INSTALLED_KB}
 Depends: openjdk-17-jre | openjdk-21-jre | temurin-17-jre | temurin-21-jre | bellsoft-java17-runtime | bellsoft-java21-runtime | java17-runtime | java21-runtime, ffmpeg, libgl1, libx11-6, libxrandr2, libxinerama1, libxcursor1, libxi6, libasound2t64 | libasound2
-Recommends: zenity | kdialog
+Recommends: zenity | kdialog, xvfb, libgl1-mesa-dri
 Description: AveeCraft Desktop Audio Visualizer Editor & GPU Video Exporter
  Audio-reactive visualizer editor, live OpenGL preview, headless render server,
  and FFmpeg video exporter (uses system Java 17+ runtime and system FFmpeg).

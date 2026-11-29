@@ -46,13 +46,19 @@ public class ExportWorker {
         int fps = Math.max(1, cfg.fps);
 
         String display = System.getenv("DISPLAY");
+        String wayland = System.getenv("WAYLAND_DISPLAY");
         if (display != null && !display.isEmpty()) {
             try {
                 GLFW.glfwInitHint(GLFW.GLFW_PLATFORM, GLFW.GLFW_PLATFORM_X11);
             } catch (Throwable ignored) {}
         }
         if (!GLFW.glfwInit()) {
-            System.out.println("ERROR GLFW init failed");
+            boolean isLinux = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux");
+            if (isLinux && (display == null || display.isEmpty()) && (wayland == null || wayland.isEmpty())) {
+                System.out.println("ERROR GLFW init failed (no DISPLAY/WAYLAND_DISPLAY; install xvfb: sudo apt install xvfb libgl1-mesa-dri)");
+            } else {
+                System.out.println("ERROR GLFW init failed");
+            }
             return 1;
         }
         GLFW.glfwDefaultWindowHints();
