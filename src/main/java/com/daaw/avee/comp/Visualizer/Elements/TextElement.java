@@ -127,7 +127,12 @@ public class TextElement extends Element {
         customPropertiesList.putPropertyStringAsTxtPr("text", this.text, "appearance");
         customPropertiesList.putPropertyIntAsCRGBA("color", this.color1, "appearance");
         customPropertiesList.putPropertyIntAsRange("fontSize", this.fontSize, "appearance", 8, 100);
-        customPropertiesList.putPropertyStringAsAssetPr("typeFace", getCustomFontPath(), "appearance", fontTypefaces);
+        String fontPath = getCustomFontPath();
+        customPropertiesList.putPropertyStringAsAssetPr("typeFace", fontPath, "appearance", fontTypefaces);
+        if (iDependencyResourceCounter != null && fontPath != null && !fontPath.isEmpty()
+                && !"default_bold".equals(fontPath) && !fontPath.startsWith("internal_")) {
+            iDependencyResourceCounter.PutDependencyResourceName(fontPath);
+        }
     }
 
     /* JADX INFO: Access modifiers changed from: protected */

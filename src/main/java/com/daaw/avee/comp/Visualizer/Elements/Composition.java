@@ -273,8 +273,8 @@ public class Composition extends ElementGroup<Element, CustomPropertiesList, Cus
             return;
         }
         int i = this.introFadeColor;
-        if (trackDurationInfo.durationMs > 14000.0f) {
-            float min = this.introFadeDurationSec > 0.01f ? Math.min(1.0f, (trackDurationInfo.trackPositionMs / 1000.0f) / this.introFadeDurationSec) : 1.0f;
+        if (trackDurationInfo.durationMs > 0.0f) {
+            float min = this.introFadeDurationSec > 0.01f ? Math.max(0.0f, Math.min(1.0f, (trackDurationInfo.trackPositionMs / 1000.0f) / this.introFadeDurationSec)) : 1.0f;
             float max = this.outroFadeDurationSec > 0.01f ? Math.max(0.0f, Math.min(1.0f, ((trackDurationInfo.durationMs - trackDurationInfo.trackPositionMs) / 1000.0f) / this.outroFadeDurationSec)) : 1.0f;
             if (min < 1.0f) {
                 i = this.introFadeColor;
@@ -285,11 +285,13 @@ public class Composition extends ElementGroup<Element, CustomPropertiesList, Cus
             } else {
                 this.fadeAlpha = 0.0f;
             }
+        } else {
+            this.fadeAlpha = 0.0f;
         }
-        float f = (this.fadeAlphaSmooth * 0.9f) + (this.fadeAlpha * 0.100000024f);
-        this.fadeAlphaSmooth = f;
-        if (f > 0.01f) {
-            renderState.drawFullscreenQuad(GraphicsUtils.setIntColorAlpha(i, (int) (GraphicsUtils.getAlphaFloatFromIntColor(i) * this.fadeAlphaSmooth)), new RenderPassData(this.introBlendMode, renderState.res.getAtlasTexWhite(), (VShaderBinder) null, (Action3<RenderState, VShaderProgram, RenderPassData>) null));
+        this.fadeAlphaSmooth = this.fadeAlpha;
+        if (this.fadeAlphaSmooth > 0.004f) {
+            int alphaByte = Math.max(0, Math.min(255, Math.round(GraphicsUtils.getAlphaFloatFromIntColor(i) * this.fadeAlphaSmooth * 255.0f)));
+            renderState.drawFullscreenQuad(GraphicsUtils.setIntColorAlpha(i, alphaByte), new RenderPassData(this.introBlendMode, renderState.res.getAtlasTexWhite(), (VShaderBinder) null, (Action3<RenderState, VShaderProgram, RenderPassData>) null));
         }
     }
 
