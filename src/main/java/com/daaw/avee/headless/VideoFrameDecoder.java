@@ -681,7 +681,7 @@ public class VideoFrameDecoder {
         }
 
         if (renderState != null) {
-            renderState.bindFrameBuffer(videoFbo);
+            renderState.bindFrameBuffer(videoFbo, true);
         } else {
             videoFbo.begin();
         }

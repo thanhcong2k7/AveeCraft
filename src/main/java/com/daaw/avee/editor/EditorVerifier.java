@@ -312,14 +312,15 @@ public class EditorVerifier {
         // Test ImageElement with animated GIF (internalres:anim128_g_m10_15) AND local file .gif
         imgProps.putPropertyStringValue("customImage", "internalres:anim128_g_m10_15");
         rc.setThemeElements(mediaScene);
-        int gifHashA = 0, gifHashB = 0;
+        java.util.LinkedHashSet<Integer> gifHashes = new java.util.LinkedHashSet<>();
         for (int f = 0; f < 40; f++) {
+            Thread.sleep(16);
             Looper.drainMainQueue();
             audio.tickFrame(0.05f);
             GLES20.setRedirectFramebuffer0(fbo);
             rc.onDrawFrame(null);
             GLES20.setRedirectFramebuffer0(0);
-            if (f == 15 || f == 38) {
+            if (f >= 28) {
                 GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
                 Bitmap gb = GraphicsUtils.savePixels(0, 0, w, h, null);
                 int hval = 0;
@@ -328,12 +329,12 @@ public class EditorVerifier {
                         hval = hval * 31 + gb.getPixel(x, y);
                     }
                 }
-                if (f == 15) gifHashA = hval; else gifHashB = hval;
+                gifHashes.add(hval);
             }
         }
-        System.out.println("Animated GIF hashA=" + gifHashA + " hashB=" + gifHashB);
-        if (gifHashA == gifHashB) {
-            throw new AssertionError("Animated GIF did NOT advance frames! hash=" + gifHashA);
+        System.out.println("Animated GIF distinct hashes=" + gifHashes.size() + " " + gifHashes);
+        if (gifHashes.size() < 3) {
+            throw new AssertionError("Animated GIF did NOT advance frames! distinct=" + gifHashes.size() + " " + gifHashes);
         }
 
         // Also generate a distinct multi-frame color-changing .gif and verify file-based .gif playback
@@ -2719,7 +2720,7 @@ public class EditorVerifier {
         } finally {
             exportDec.release();
             VisualizerExporterDesign.setExporting(false);
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            rs.bindFrameBuffer(null, true);
         }
 
         // 2) Live preview mode: persistent async ring buffer decodes 25 frames without per-frame stall
@@ -2735,13 +2736,16 @@ public class EditorVerifier {
                 }
             }
             prevMs = (System.nanoTime() - t0) / 1_000_000L;
+            if (prevMs >= 3000L) {
+                throw new AssertionError("Preview 25-frame streaming stalled: " + prevMs + "ms");
+            }
             if (prevDec.getWidth() > 1280 || prevDec.getHeight() > 1280) {
                 throw new AssertionError("Preview should stay bounded <=1280px, got "
                         + prevDec.getWidth() + "x" + prevDec.getHeight());
             }
         } finally {
             prevDec.release();
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            rs.bindFrameBuffer(null, true);
         }
 
         // 3) NPOT high-res image mipmap generation & multi-frame filter preservation
