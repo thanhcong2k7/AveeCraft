@@ -18,6 +18,11 @@ public class VTexture extends Texture {
     public static final int DEFAULT_WRAP = 10497;
     DbgVar dbgVar;
 
+    private static boolean isMipmapFilter(int filter) {
+        return filter == LINEAR_MIPMAP_NEAREST || filter == NEAREST_MIPMAP_LINEAR
+                || filter == LINEAR_MIPMAP_LINEAR || filter == NEAREST_MIPMAP_NEAREST;
+    }
+
     public VTexture(int i, int i2, int i3, int i4, boolean z) {
         this.dbgVar = new DbgVar();
         int[] iArr = new int[1];
@@ -26,10 +31,12 @@ public class VTexture extends Texture {
         this.width = Math.min(i, 4096);
         this.height = Math.min(i2, 4096);
         bind();
-        setFilter(i3);
+        int minFilter = (!z && isMipmapFilter(i3)) ? 9729 : i3;
+        int magFilter = isMipmapFilter(i3) ? 9729 : i3;
+        setFilter(minFilter, magFilter);
         setWrap(i4);
         upload(6408, (ByteBuffer) null);
-        if (z && Utils.IsPowerOfTwo(i) && Utils.IsPowerOfTwo(i2)) {
+        if (z && this.width > 0 && this.height > 0) {
             GLES20.glGenerateMipmap(getTarget());
         }
     }
@@ -40,8 +47,8 @@ public class VTexture extends Texture {
         File file = new File(str);
         if (file.exists()) {
             bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
-            this.width = bitmap.getWidth();
-            this.height = bitmap.getHeight();
+            this.width = bitmap != null ? bitmap.getWidth() : 1;
+            this.height = bitmap != null ? bitmap.getHeight() : 1;
             if (this.width < 1 || this.height < 1) {
                 tlog.w("texture invalid dimensions");
             }
@@ -55,12 +62,14 @@ public class VTexture extends Texture {
         GLES20.glGenTextures(1, iArr, 0);
         this.id = iArr[0];
         bind();
-        setFilter(i, i2);
+        int minFilter = (z && bitmap != null) ? i : (isMipmapFilter(i) ? 9729 : i);
+        int magFilter = isMipmapFilter(i2) ? 9729 : i2;
+        setFilter(minFilter, magFilter);
         setWrap(i3);
         if (bitmap != null) {
             upload(6408, bitmap);
         }
-        if (z && Utils.IsPowerOfTwo(this.width) && Utils.IsPowerOfTwo(this.height)) {
+        if (z && bitmap != null && this.width > 0 && this.height > 0) {
             GLES20.glGenerateMipmap(getTarget());
         }
     }
@@ -82,7 +91,9 @@ public class VTexture extends Texture {
         GLES20.glGenTextures(1, iArr, 0);
         this.id = iArr[0];
         bind();
-        setFilter(i, i2);
+        int minFilter = (z && bitmap != null) ? i : (isMipmapFilter(i) ? 9729 : i);
+        int magFilter = isMipmapFilter(i2) ? 9729 : i2;
+        setFilter(minFilter, magFilter);
         setWrap(i3);
         if (bitmap != null) {
             Bitmap.Config config = bitmap.getConfig();
@@ -93,9 +104,9 @@ public class VTexture extends Texture {
                 upload(6408, createBitmap);
                 createBitmap.recycle();
             }
-        }
-        if (z && Utils.IsPowerOfTwo(this.width) && Utils.IsPowerOfTwo(this.height)) {
-            GLES20.glGenerateMipmap(getTarget());
+            if (z && this.width > 0 && this.height > 0) {
+                GLES20.glGenerateMipmap(getTarget());
+            }
         }
     }
 

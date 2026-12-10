@@ -27,6 +27,7 @@ import com.daaw.avee.comp.Visualizer.Graphic.VTexture;
 import com.daaw.avee.comp.Visualizer.ICompositionDependencies;
 import com.daaw.avee.comp.Visualizer.InternalVisualizationDataProvider;
 import mdesl.graphics.ITexture;
+import mdesl.graphics.Texture;
 import mdesl.graphics.glutils.FrameBuffer;
 /* loaded from: classes.dex */
 public class ElementImageLoader implements ImageLoadedListener {
@@ -341,7 +342,7 @@ public class ElementImageLoader implements ImageLoadedListener {
         if (ref2 != null) {
             Bitmap Invoke = (func2 != null && func22 != null) ? func22.Invoke(renderState, nonPersistentBitmapSafe) : null;
             if (Invoke != null) {
-                ref2.obj = new AtlasFlippedTexture(new VTexture(Invoke, 9729, 9729, 10497, false), true);
+                ref2.obj = new AtlasFlippedTexture(new VTexture(Invoke, Texture.LINEAR_MIPMAP_LINEAR, Texture.LINEAR, 10497, true), true);
             } else {
                 ref2.obj = null;
             }
@@ -369,7 +370,7 @@ public class ElementImageLoader implements ImageLoadedListener {
                     if (result == null) {
                         result = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
                     }
-                    VTexture vTexture = new VTexture(processBitmapColorKey(result, 0, bitmapTmp), 9729, 9729, 10497, false);
+                    VTexture vTexture = new VTexture(processBitmapColorKey(result, 0, bitmapTmp), Texture.LINEAR_MIPMAP_LINEAR, Texture.LINEAR, 10497, true);
                     if (gradualLoadData.gradualLoadingIndex == 0) {
                         ITexture[] iTextureArr = ref3.obj.obj1;
                         iTextureArr[gradualLoadData.gradualLoadingIndex] = vTexture;
@@ -391,7 +392,7 @@ public class ElementImageLoader implements ImageLoadedListener {
         } else {
             Bitmap Invoke2 = func2 != null ? func2.Invoke(renderState, nonPersistentBitmapSafe) : nonPersistentBitmapSafe;
             if (Invoke2 != null) {
-                ref.obj = new AtlasFlippedTexture(new VTexture(processBitmapColorKey(Invoke2, 0, bitmapTmp), 9729, 9729, 10497, false), true);
+                ref.obj = new AtlasFlippedTexture(new VTexture(processBitmapColorKey(Invoke2, 0, bitmapTmp), Texture.LINEAR_MIPMAP_LINEAR, Texture.LINEAR, 10497, true), true);
             } else {
                 ref.obj = null;
             }

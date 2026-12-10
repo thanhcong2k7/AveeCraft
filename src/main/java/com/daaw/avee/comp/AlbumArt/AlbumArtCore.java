@@ -227,8 +227,8 @@ public class AlbumArtCore implements IAlbumArtCore {
             BufferedImage canvas = new BufferedImage(canvasW, canvasH, BufferedImage.TYPE_INT_ARGB);
             BufferedImage prevCanvas = null;
             Graphics2D cg = canvas.createGraphics();
-            int stride = Math.max(1, (int) Math.ceil(count / 72.0));
-            final List<Bitmap> frames = new ArrayList<>(Math.min(count, 72));
+            int stride = Math.max(1, (int) Math.ceil(count / 240.0));
+            final List<Bitmap> frames = new ArrayList<>(Math.min(count, 240));
 
             for (int i = 0; i < count; i++) {
                 BufferedImage raw = (i == 0) ? firstImg : reader.read(i);

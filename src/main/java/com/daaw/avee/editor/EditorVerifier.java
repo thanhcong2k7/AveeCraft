@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.opengl.GLES20;
 import android.os.Looper;
+import com.daaw.avee.Design.VisualizerExporterDesign;
 import com.daaw.avee.PlayerCore;
 import com.daaw.avee.comp.Visualizer.CustomComposition;
 import com.daaw.avee.comp.Visualizer.CustomPropertiesList;
@@ -11,9 +12,11 @@ import com.daaw.avee.comp.Visualizer.CustomScene;
 import com.daaw.avee.comp.Visualizer.Elements.Base.Element;
 import com.daaw.avee.comp.Visualizer.Elements.ElementsFactory;
 import com.daaw.avee.comp.Visualizer.Graphic.GraphicsUtils;
+import com.daaw.avee.comp.Visualizer.Graphic.RenderState;
 import com.daaw.avee.comp.Visualizer.Graphic.RendererCore;
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import org.lwjgl.glfw.GLFW;
@@ -950,6 +953,9 @@ public class EditorVerifier {
 
         // Part 13 verification: Frame & Video alpha transparency + VP9 YUVA420p .webm export/decode
         verifyPart13TransparencyAndVp9Yuva(rc, audio, w, h, fbo);
+
+        // Part 14 verification: 1080p60 export VideoFrameDecoder, streaming preview & NPOT mipmaps
+        verifyPart14AssetQualityAndStreamingPreview(rc, audio, w, h, fbo);
 
         System.out.println("ALL VERIFICATIONS PASSED (presets=" + testedPresets + ", video+audio+image+highlight+export+viz round-trip=OK)");
         audio.shutdown();
@@ -2656,5 +2662,148 @@ public class EditorVerifier {
         System.out.println("Part 13 verification OK (transparent PNG cornerA=" + cornerA
                 + " straightR=" + centerR + " centerA=" + centerA
                 + ", VP9 yuva420p .webm+Opus encode/decode & VideoElement overlay OK)");
+    }
+
+    private static void verifyPart14AssetQualityAndStreamingPreview(RendererCore rc, DesktopAudioEngine audio,
+                                                                    int w, int h, int fbo) throws Exception {
+        java.nio.file.Path tempRoot = java.nio.file.Files.createTempDirectory("avee_part14_");
+        File vid1080p60 = tempRoot.resolve("ramp_1080p60.mp4").toFile();
+        Process ff = new ProcessBuilder(
+                FfmpegLocator.ffmpeg(), "-y", "-v", "error",
+                "-f", "lavfi", "-i", "color=c=white:s=1920x1080:r=60:d=0.30",
+                "-vf", "fade=t=in:st=0:d=0.25",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                vid1080p60.getAbsolutePath())
+                .redirectErrorStream(true).start();
+        String ffOut = new String(ff.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int ffRc = ff.waitFor();
+        if (ffRc != 0 || !vid1080p60.isFile() || vid1080p60.length() < 512L) {
+            throw new AssertionError("Failed generating 1080p60 test MP4 rc=" + ffRc + "\n" + ffOut);
+        }
+
+        RenderState rs = rc.getRenderState();
+        // 1) Export mode: full 1920x1080 resolution + 60fps per-frame step without 30ms reuse cap
+        VisualizerExporterDesign.setExporting(true);
+        com.daaw.avee.headless.VideoFrameDecoder exportDec = new com.daaw.avee.headless.VideoFrameDecoder(vid1080p60.getAbsolutePath());
+        int[] sampledLuma = new int[5];
+        ByteBuffer pxBuf = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder());
+        try {
+            for (int i = 0; i < sampledLuma.length; i++) {
+                long tsUs = Math.round((i * 1_000_000.0) / 60.0);
+                com.daaw.avee.comp.Visualizer.Graphic.VFrameBuffer vf = exportDec.getFrameAtTime(rs, tsUs, false);
+                if (vf == null || vf.getTexture() == null) {
+                    throw new AssertionError("Export VideoFrameDecoder returned null at frame " + i);
+                }
+                if (exportDec.getWidth() != 1920 || exportDec.getHeight() != 1080) {
+                    throw new AssertionError("Expected 1920x1080 export video decode, got "
+                            + exportDec.getWidth() + "x" + exportDec.getHeight());
+                }
+                if (i == 0) {
+                    vf.getTexture().bind();
+                    int minFilter = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
+                    if (minFilter != mdesl.graphics.Texture.LINEAR_MIPMAP_LINEAR) {
+                        throw new AssertionError("Expected GL_LINEAR_MIPMAP_LINEAR on video FBO texture, got " + minFilter);
+                    }
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+                }
+                vf.begin();
+                pxBuf.clear();
+                GL11.glReadPixels(960, 540, 1, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pxBuf);
+                sampledLuma[i] = pxBuf.get(0) & 0xFF;
+                vf.end();
+                if (i > 0 && sampledLuma[i] <= sampledLuma[i - 1]) {
+                    throw new AssertionError("60fps frame did not advance cleanly at step " + i
+                            + ": prev=" + sampledLuma[i - 1] + " cur=" + sampledLuma[i]);
+                }
+            }
+        } finally {
+            exportDec.release();
+            VisualizerExporterDesign.setExporting(false);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+
+        // 2) Live preview mode: persistent async ring buffer decodes 25 frames without per-frame stall
+        com.daaw.avee.headless.VideoFrameDecoder prevDec = new com.daaw.avee.headless.VideoFrameDecoder(vid1080p60.getAbsolutePath());
+        long prevMs;
+        try {
+            long t0 = System.nanoTime();
+            for (int i = 0; i < 25; i++) {
+                long tsUs = Math.round((i * 1_000_000.0) / 60.0);
+                com.daaw.avee.comp.Visualizer.Graphic.VFrameBuffer vf = prevDec.getFrameAtTime(rs, tsUs, true);
+                if (vf == null || vf.getTexture() == null) {
+                    throw new AssertionError("Preview VideoFrameDecoder returned null at frame " + i);
+                }
+            }
+            prevMs = (System.nanoTime() - t0) / 1_000_000L;
+            if (prevDec.getWidth() > 1280 || prevDec.getHeight() > 1280) {
+                throw new AssertionError("Preview should stay bounded <=1280px, got "
+                        + prevDec.getWidth() + "x" + prevDec.getHeight());
+            }
+        } finally {
+            prevDec.release();
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+
+        // 3) NPOT high-res image mipmap generation & multi-frame filter preservation
+        File npotPng = tempRoot.resolve("npot_600x400.png").toFile();
+        java.awt.image.BufferedImage npotBi = new java.awt.image.BufferedImage(600, 400, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D ng = npotBi.createGraphics();
+        ng.setColor(new java.awt.Color(40, 180, 240, 255));
+        ng.fillRect(0, 0, 600, 400);
+        ng.dispose();
+        javax.imageio.ImageIO.write(npotBi, "png", npotPng);
+        String localNpot = VizArchiveManager.importLocalAsset(npotPng);
+
+        CustomScene imgScene = CustomScene.Create();
+        CustomComposition ic = imgScene.createDataEntry();
+        ic.putChildTypeValue("Composition");
+        CustomPropertiesList ip = ic.createDataEntry();
+        ip.putChildTypeValue("Image");
+        ip.putPropertyStringValue("customImage", localNpot);
+        ip.putPropertyVec2fValue("scale", new com.daaw.avee.Common.Vec2f(0.5f, 0.5f));
+        rc.setThemeElements(imgScene);
+
+        com.daaw.avee.comp.Visualizer.Graphic.VTexture directNpot =
+                new com.daaw.avee.comp.Visualizer.Graphic.VTexture(
+                        Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888),
+                        mdesl.graphics.Texture.LINEAR_MIPMAP_LINEAR, mdesl.graphics.Texture.LINEAR, 10497, true);
+        try {
+            for (int f = 0; f < 4; f++) {
+                Looper.drainMainQueue();
+                audio.tickFrame(0.016f);
+                GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+                GLES20.setRedirectFramebuffer0(fbo);
+                rc.onDrawFrame(null);
+                GLES20.setRedirectFramebuffer0(0);
+                GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+                directNpot.bind();
+                int mf = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
+                if (mf != mdesl.graphics.Texture.LINEAR_MIPMAP_LINEAR) {
+                    throw new AssertionError("NPOT VTexture mipmap filter overwritten on frame " + f + ": " + mf);
+                }
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+            }
+            // Verify RendererCore doesn't clobber whatever texture was bound prior to onDrawFrame
+            directNpot.bind();
+            GLES20.setRedirectFramebuffer0(fbo);
+            rc.onDrawFrame(null);
+            GLES20.setRedirectFramebuffer0(0);
+            directNpot.bind();
+            int preserved = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
+            if (preserved != mdesl.graphics.Texture.LINEAR_MIPMAP_LINEAR) {
+                throw new AssertionError("RendererCore clobbered bound texture minFilter: " + preserved);
+            }
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+        } finally {
+            directNpot.dispose();
+        }
+        int part14GlErr = GL11.glGetError();
+        if (part14GlErr != 0) {
+            throw new AssertionError("GL error in Part 14 verification: " + part14GlErr);
+        }
+
+        System.out.println("Part 14 verification OK (1080p60 export luma="
+                + java.util.Arrays.toString(sampledLuma)
+                + ", 25f previewMs=" + prevMs + "ms, NPOT 600x400 mipmaps preserved)");
     }
 }

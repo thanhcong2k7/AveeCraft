@@ -191,6 +191,10 @@ public class RenderState implements IRenderState {
     }
 
     public void onFrameStart(int i, int i2, int i3) {
+        onFrameStartSec(i > 0 ? (i * 0.001f) : -1.0f, i2, i3);
+    }
+
+    public void onFrameStartSec(float overrideSec, int i2, int i3) {
         FrameStats frameStats = this.frameStats;
         frameStats.statFlushCount = frameStats.statFlushCounter;
         this.frameStats.statFlushCounter = 0;
@@ -205,13 +209,14 @@ public class RenderState implements IRenderState {
         this.frameStats.statRTSwitchCounter = 0;
         this.overrideScreenWidth = i2;
         this.overrideScreenHeight = i3;
-        if (i > 0) {
-            this.frameTime = i;
+        if (overrideSec > 0.0f) {
+            this.frameTime = Math.max(1, Math.round(overrideSec * 1000.0f));
             this.lastTimeMs = 0L;
-            float f = i * 0.001f;
-            this.frameTimeF = f;
-            this.frameTimeSmooth = f;
-            this.frameStats.fps = (int) (1.0f / f);
+            this.frameTimeF = overrideSec;
+            this.frameTimeSmooth = overrideSec;
+            this.frameStats.fps = Math.max(1, Math.round(1.0f / overrideSec));
+            this.totalFrameTime += this.frameTime;
+            this.totalFrameTimeF += overrideSec;
         } else {
             long uptimeMillis = SystemClock.uptimeMillis();
             this.frameTime = (int) (uptimeMillis - this.lastTimeMs);
@@ -232,10 +237,10 @@ public class RenderState implements IRenderState {
             float f2 = this.frameTime * 0.001f;
             this.frameTimeF = f2;
             this.frameTimeSmooth = (this.frameTimeSmooth * 0.5f) + (f2 * 0.5f);
+            long j = this.totalFrameTime + this.frameTime;
+            this.totalFrameTime = j;
+            this.totalFrameTimeF = ((float) j) * 0.001f;
         }
-        long j = this.totalFrameTime + this.frameTime;
-        this.totalFrameTime = j;
-        this.totalFrameTimeF = ((float) j) * 0.001f;
         this.frameStats.frameResourcesLoadingCount = 0;
         this.renderEdges = this.res.visualizationData.onRequestAntiAliasingValue() > 0;
         this.audioProcessMultiThread = (this.res.visualizationData.onRequestAudioProcessMultiThreadValue() & 1) != 0;

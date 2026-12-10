@@ -362,8 +362,8 @@ public class ImageElement extends ImageBaseElement {
                 this.videoClockSec = 0.0f;
             }
             this.videoClockSec += Math.max(0.0f, renderState.getFrameTimeF());
-            long posMs = AppDesign.getTrackPositionForRendering();
-            long targetUs = (posMs > 0L ? posMs : Math.round(this.videoClockSec * 1000.0)) * 1000L;
+            long posUs = AppDesign.getTrackPositionUsForRendering();
+            long targetUs = posUs > 0L ? posUs : Math.round(this.videoClockSec * 1_000_000.0);
             VFrameBuffer videoFbo = this.videoDecoder.getFrameAtTime(renderState, targetUs, true);
             renderState.bindFrameBuffer(frameBuffer);
             renderState.setBlendModeForce(getBlendMode());

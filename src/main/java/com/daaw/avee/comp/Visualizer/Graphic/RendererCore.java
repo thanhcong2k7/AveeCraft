@@ -25,6 +25,7 @@ public class RendererCore implements GLSurfaceView.Renderer {
     private RootElement rootElement = null;
     private boolean surfaceCreated = false;
     private int fixedFrameTimeMs = -1;
+    private float fixedFrameTimeSec = -1.0f;
     long startTime = System.currentTimeMillis();
 
     public RendererCore(Context context, Resources resources, InternalVisualizationDataProvider internalVisualizationDataProvider) {
@@ -68,12 +69,13 @@ public class RendererCore implements GLSurfaceView.Renderer {
                 GLES20.glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
             }
             GLES20.glClear(16640);
-            GLES20.glTexParameteri(3553, 10241, 9729);
-            GLES20.glTexParameteri(3553, 10240, 9729);
+            GLES20.glBindTexture(3553, 0);
             boolean z = true;
             this.renderState.setTextureWrapping(1);
             if (invoke != null) {
                 this.renderState.onFrameStart(invoke.overrideFrameTimeMs, invoke.overrideScreenWidth, invoke.overrideScreenHeight);
+            } else if (this.fixedFrameTimeSec > 0.0f) {
+                this.renderState.onFrameStartSec(this.fixedFrameTimeSec, -1, -1);
             } else {
                 this.renderState.onFrameStart(this.fixedFrameTimeMs, -1, -1);
             }
@@ -189,5 +191,9 @@ public class RendererCore implements GLSurfaceView.Renderer {
 
     public void setFixedFrameTimeMs(int ms) {
         this.fixedFrameTimeMs = ms;
+    }
+
+    public void setFixedFrameTimeSec(float sec) {
+        this.fixedFrameTimeSec = sec;
     }
 }

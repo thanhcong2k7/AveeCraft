@@ -304,9 +304,12 @@ public class Composition extends ElementGroup<Element, CustomPropertiesList, Cus
     }
 
     private void setupFrameBuffer(RenderState renderState) {
-        GLES20.glTexParameteri(3553, 10241, 9729);
-        GLES20.glTexParameteri(3553, 10240, 9729);
-        renderState.setTextureWrapping(1);
+        if (this.blurTargetContent != null && this.blurTargetContent.getTexture() != null) {
+            this.blurTargetContent.getTexture().bind();
+            GLES20.glTexParameteri(3553, 10241, 9729);
+            GLES20.glTexParameteri(3553, 10240, 9729);
+            renderState.setTextureWrapping(1);
+        }
     }
 
     @Override // com.daaw.avee.comp.Visualizer.ICompositionDependencies

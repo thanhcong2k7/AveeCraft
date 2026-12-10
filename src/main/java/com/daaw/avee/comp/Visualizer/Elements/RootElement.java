@@ -117,7 +117,7 @@ public class RootElement extends ElementGroup<Composition, CustomComposition, Cu
             GLES20.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         }
         GLES20.glClear(16640);
-        setupFrameBuffer(renderState);
+        setupFrameBuffer(renderState, vFrameBuffer);
         renderChilds(renderState, vFrameBuffer);
         if (this.captureToImageBuffer) {
             int[][] iArr = {this.offscreenImageBuffer};
@@ -265,10 +265,13 @@ public class RootElement extends ElementGroup<Composition, CustomComposition, Cu
         }
     }
 
-    private void setupFrameBuffer(RenderState renderState) {
-        GLES20.glTexParameteri(3553, 10241, 9729);
-        GLES20.glTexParameteri(3553, 10240, 9729);
-        renderState.setTextureWrapping(1);
+    private void setupFrameBuffer(RenderState renderState, VFrameBuffer vFrameBuffer) {
+        if (vFrameBuffer != null && vFrameBuffer.getTexture() != null) {
+            vFrameBuffer.getTexture().bind();
+            GLES20.glTexParameteri(3553, 10241, 9729);
+            GLES20.glTexParameteri(3553, 10240, 9729);
+            renderState.setTextureWrapping(1);
+        }
     }
 
     @Override // com.daaw.avee.comp.Visualizer.Elements.Base.ElementGroup

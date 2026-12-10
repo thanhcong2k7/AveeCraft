@@ -732,6 +732,11 @@ public class DesktopAudioEngine implements InternalVisualizationDataProvider {
     public File getAudioFile() { return audioFile; }
     public String getEmbeddedArtPath() { return embeddedArtPath; }
 
+    public void stepOfflineFrameUs(long posUs, float dtSec) {
+        stepOfflineFrame(posUs / 1000L, dtSec);
+        AppDesign.setTrackPositionUs(posUs);
+    }
+
     public void stepOfflineFrame(long posMs, float dtSec) {
         this.playing = true;
         long targetFrame;

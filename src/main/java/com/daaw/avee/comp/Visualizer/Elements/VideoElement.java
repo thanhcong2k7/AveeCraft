@@ -243,16 +243,19 @@ public class VideoElement extends Element {
         if (exporting != this.wasExporting) {
             this.wasExporting = exporting;
             this.previewElapsedSec = 0.0f;
+            releaseDecoder();
+            this.videoDecoder = new VideoFrameDecoder(this.customVideoPath);
+            this.loadedDecoderPath = this.customVideoPath;
         }
 
-        double baseMs;
+        long targetUs;
         if (this.syncToTrack) {
-            baseMs = Math.max(0L, AppDesign.getTrackPositionForRendering());
+            long baseUs = Math.max(0L, AppDesign.getTrackPositionUsForRendering());
+            targetUs = Math.max(0L, Math.round(baseUs * (double) this.playbackSpeed) + (this.startOffsetMs * 1000L));
         } else {
             this.previewElapsedSec += Math.max(0.0f, renderState.getFrameTimeF());
-            baseMs = this.previewElapsedSec * 1000.0;
+            targetUs = Math.max(0L, Math.round(this.previewElapsedSec * 1_000_000.0 * this.playbackSpeed) + (this.startOffsetMs * 1000L));
         }
-        long targetUs = Math.max(0L, Math.round(baseMs * this.playbackSpeed * 1000.0) + (this.startOffsetMs * 1000L));
 
         VFrameBuffer videoFbo = this.videoDecoder.getFrameAtTime(renderState, targetUs, this.loop);
         renderState.bindFrameBuffer(frameBuffer);

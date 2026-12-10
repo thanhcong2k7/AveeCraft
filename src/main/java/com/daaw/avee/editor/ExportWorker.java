@@ -4,6 +4,7 @@ import android.content.Context;
 import android.opengl.GLES20;
 import android.os.Looper;
 import com.daaw.avee.Common.Events.WeakEventR1;
+import com.daaw.avee.Design.VisualizerExporterDesign;
 import com.daaw.avee.PlayerCore;
 import com.daaw.avee.comp.Visualizer.CustomScene;
 import com.daaw.avee.comp.Visualizer.Elements.Composition;
@@ -128,154 +129,162 @@ public class ExportWorker {
             audio.setSyntheticBeat(true);
         }
 
-        RendererCore rc = new RendererCore(ctx, ctx.getResources(), audio);
-        rc.setTransparentBackground(cfg.transparentBackground);
-        rc.onSurfaceCreated(null, null);
-        rc.onSurfaceChanged(null, w, h);
-
-        CustomScene scene = VizArchiveManager.loadFile(new File(cfg.vizPath));
-        rc.setThemeElements(scene);
-
-        long startMs = Math.max(0L, cfg.startMs);
-        long endMs = cfg.endMs;
-        if (hasAudio && (endMs <= startMs || endMs > audio.getDurationMs())) {
-            endMs = audio.getDurationMs();
-        }
-        if (endMs <= startMs) {
-            endMs = startMs + 15000L;
-        }
-        if (cfg.previewOnly) {
-            endMs = Math.min(endMs, startMs + 5000L);
-        }
-        long durMs = Math.max(100L, endMs - startMs);
-        int totalFrames = Math.max(1, (int) Math.round((durMs / 1000.0) * fps));
-        int frameStepMs = Math.max(1, Math.round(1000.0f / fps));
-        float dtSec = 1.0f / fps;
-
-        // Warmup GL resources (textures, blur targets, initial async bitmaps) before capture
-        rc.setFixedFrameTimeMs(frameStepMs);
-        for (int warm = 0; warm < 90; warm++) {
-            Looper.drainMainQueue();
-            audio.stepOfflineFrame(startMs, dtSec);
-            drawToFbo(rc, fboRender);
-            if (warm >= 3 && rc.getFrameStats().getFrameResourcesLoadingCount() == 0) {
-                break;
-            }
-            try { Thread.sleep(10); } catch (InterruptedException ignored) {}
-        }
-        if (!hideLogo) {
-            rc.setTriggerLogo(1, -1);
-        }
-
-        // Probe and configure FFmpeg encoder
-        GpuBackend.ProbeResult probe = GpuBackend.probe();
-        GpuBackend.GpuPreference effGpu = GpuBackend.resolveEffectiveGpu(cfg.gpuPreference, probe);
-        boolean useHevc = cfg.videoCodecIdx == 1;
-        boolean useVp9 = cfg.isVp9();
-        String encName = chooseEncoderName(effGpu, useHevc, useVp9, cfg.transparentBackground, probe);
-        System.out.println("ENCODER " + encName + " (" + effGpu.name() + (cfg.transparentBackground ? ", YUVA Alpha" : "") + ")");
-        System.out.flush();
-
-        AlphaUnpremultiplyPass alphaPass = cfg.transparentBackground ? new AlphaUnpremultiplyPass() : null;
-
-        File outFile = new File(cfg.outFilePath);
-        if (outFile.getParentFile() != null) outFile.getParentFile().mkdirs();
-
-        List<String> cmd = buildFfmpegCmd(cfg, w, h, fps, startMs, durMs, hasAudio ? audioFile : null, effGpu, useHevc, useVp9, encName, probe, outFile);
-        Process ff = new ProcessBuilder(cmd).redirectErrorStream(false).start();
+        VisualizerExporterDesign.setExporting(true);
+        AlphaUnpremultiplyPass alphaPass = null;
+        Process ff = null;
+        Thread errReader = null;
+        int ffExit = 1;
         StringBuilder ffErr = new StringBuilder();
-        Thread errReader = new Thread(() -> {
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(ff.getErrorStream(), StandardCharsets.UTF_8))) {
-                String l;
-                while ((l = br.readLine()) != null) {
-                    if (ffErr.length() < 8192) ffErr.append(l).append('\n');
-                }
-            } catch (Exception ignored) {}
-        }, "FFmpegErrReader");
-        errReader.setDaemon(true);
-        errReader.start();
+        File outFile = new File(cfg.outFilePath);
+        try {
+            RendererCore rc = new RendererCore(ctx, ctx.getResources(), audio);
+            rc.setTransparentBackground(cfg.transparentBackground);
+            rc.onSurfaceCreated(null, null);
+            rc.onSurfaceChanged(null, w, h);
 
-        long t0 = System.nanoTime();
-        int pboWrite = 0;
-        int pboRead = 1;
-        try (BufferedOutputStream bos = new BufferedOutputStream(ff.getOutputStream(), 1 << 20);
-             WritableByteChannel ch = Channels.newChannel(bos)) {
-            for (int f = 0; f < totalFrames; f++) {
+            CustomScene scene = VizArchiveManager.loadFile(new File(cfg.vizPath));
+            rc.setThemeElements(scene);
+
+            long startMs = Math.max(0L, cfg.startMs);
+            long endMs = cfg.endMs;
+            if (hasAudio && (endMs <= startMs || endMs > audio.getDurationMs())) {
+                endMs = audio.getDurationMs();
+            }
+            if (endMs <= startMs) {
+                endMs = startMs + 15000L;
+            }
+            if (cfg.previewOnly) {
+                endMs = Math.min(endMs, startMs + 5000L);
+            }
+            long durMs = Math.max(100L, endMs - startMs);
+            int totalFrames = Math.max(1, (int) Math.round((durMs / 1000.0) * fps));
+            float dtSec = 1.0f / fps;
+
+            // Warmup GL resources (textures, blur targets, initial async bitmaps) before capture
+            rc.setFixedFrameTimeSec(dtSec);
+            for (int warm = 0; warm < 90; warm++) {
                 Looper.drainMainQueue();
-                long posMs = startMs + Math.round((f * 1000.0) / fps);
-                audio.stepOfflineFrame(posMs, dtSec);
-
+                audio.stepOfflineFrameUs(startMs * 1000L, dtSec);
                 drawToFbo(rc, fboRender);
-
-                if (alphaPass != null) {
-                    // Flip Y and unpremultiply RGBA -> straight alpha for PNG / YUVA420p WebM
-                    alphaPass.blit(texRender, fboFlip, w, h, true);
-                } else {
-                    // GPU-side vertical flip blit into fboFlip
-                    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboRender);
-                    GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboFlip);
-                    GL30.glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+                if (warm >= 3 && rc.getFrameStats().getFrameResourcesLoadingCount() == 0) {
+                    break;
                 }
+                try { Thread.sleep(10); } catch (InterruptedException ignored) {}
+            }
+            if (!hideLogo) {
+                rc.setTriggerLogo(1, -1);
+            }
 
-                // Async DMA readback on current frame into pboWrite
-                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboFlip);
-                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbos[pboWrite]);
-                GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
-                GL11.glReadPixels(0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
+            // Probe and configure FFmpeg encoder
+            GpuBackend.ProbeResult probe = GpuBackend.probe();
+            GpuBackend.GpuPreference effGpu = GpuBackend.resolveEffectiveGpu(cfg.gpuPreference, probe);
+            boolean useHevc = cfg.videoCodecIdx == 1;
+            boolean useVp9 = cfg.isVp9();
+            String encName = chooseEncoderName(effGpu, useHevc, useVp9, cfg.transparentBackground, probe);
+            System.out.println("ENCODER " + encName + " (" + effGpu.name() + (cfg.transparentBackground ? ", YUVA Alpha" : "") + ")");
+            System.out.flush();
 
-                // Drain previous frame from pboRead while current GPU DMA transfers in parallel
-                if (f > 0) {
-                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbos[pboRead]);
-                    ByteBuffer mapped = GL15.glMapBuffer(GL21.GL_PIXEL_PACK_BUFFER, GL15.GL_READ_ONLY);
-                    if (mapped != null) {
-                        while (mapped.hasRemaining()) {
-                            ch.write(mapped);
+            alphaPass = cfg.transparentBackground ? new AlphaUnpremultiplyPass() : null;
+
+            if (outFile.getParentFile() != null) outFile.getParentFile().mkdirs();
+
+            List<String> cmd = buildFfmpegCmd(cfg, w, h, fps, startMs, durMs, hasAudio ? audioFile : null, effGpu, useHevc, useVp9, encName, probe, outFile);
+            ff = new ProcessBuilder(cmd).redirectErrorStream(false).start();
+            final Process ffRef = ff;
+            errReader = new Thread(() -> {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(ffRef.getErrorStream(), StandardCharsets.UTF_8))) {
+                    String l;
+                    while ((l = br.readLine()) != null) {
+                        if (ffErr.length() < 8192) ffErr.append(l).append('\n');
+                    }
+                } catch (Exception ignored) {}
+            }, "FFmpegErrReader");
+            errReader.setDaemon(true);
+            errReader.start();
+
+            long t0 = System.nanoTime();
+            int pboWrite = 0;
+            int pboRead = 1;
+            try (BufferedOutputStream bos = new BufferedOutputStream(ff.getOutputStream(), 1 << 20);
+                 WritableByteChannel ch = Channels.newChannel(bos)) {
+                for (int f = 0; f < totalFrames; f++) {
+                    Looper.drainMainQueue();
+                    long posUs = (startMs * 1000L) + Math.round((f * 1_000_000.0) / fps);
+                    audio.stepOfflineFrameUs(posUs, dtSec);
+
+                    drawToFbo(rc, fboRender);
+
+                    if (alphaPass != null) {
+                        // Flip Y and unpremultiply RGBA -> straight alpha for PNG / YUVA420p WebM
+                        alphaPass.blit(texRender, fboFlip, w, h, true);
+                    } else {
+                        // GPU-side vertical flip blit into fboFlip
+                        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboRender);
+                        GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboFlip);
+                        GL30.glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+                    }
+
+                    // Async DMA readback on current frame into pboWrite
+                    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fboFlip);
+                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbos[pboWrite]);
+                    GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
+                    GL11.glReadPixels(0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
+
+                    // Drain previous frame from pboRead while current GPU DMA transfers in parallel
+                    if (f > 0) {
+                        GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbos[pboRead]);
+                        ByteBuffer mapped = GL15.glMapBuffer(GL21.GL_PIXEL_PACK_BUFFER, GL15.GL_READ_ONLY);
+                        if (mapped != null) {
+                            while (mapped.hasRemaining()) {
+                                ch.write(mapped);
+                            }
+                            GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
                         }
-                        GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
+                    }
+                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+                    GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+
+                    int tmp = pboWrite;
+                    pboWrite = pboRead;
+                    pboRead = tmp;
+
+                    if (f == 0 || (f + 1) % 5 == 0 || f == totalFrames - 1) {
+                        double elapsed = Math.max(0.001, (System.nanoTime() - t0) / 1_000_000_000.0);
+                        double speedFps = (f + 1) / elapsed;
+                        System.out.println(String.format(Locale.US, "PROGRESS %d %d %.1f", f + 1, totalFrames, speedFps));
+                        System.out.flush();
                     }
                 }
+
+                // Drain the final frame queued in pboRead (just written into pboWrite before swap)
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbos[pboRead]);
+                ByteBuffer last = GL15.glMapBuffer(GL21.GL_PIXEL_PACK_BUFFER, GL15.GL_READ_ONLY);
+                if (last != null) {
+                    while (last.hasRemaining()) {
+                        ch.write(last);
+                    }
+                    GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
+                }
                 GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
-                GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-
-                int tmp = pboWrite;
-                pboWrite = pboRead;
-                pboRead = tmp;
-
-                if (f == 0 || (f + 1) % 5 == 0 || f == totalFrames - 1) {
-                    double elapsed = Math.max(0.001, (System.nanoTime() - t0) / 1_000_000_000.0);
-                    double speedFps = (f + 1) / elapsed;
-                    System.out.println(String.format(Locale.US, "PROGRESS %d %d %.1f", f + 1, totalFrames, speedFps));
-                    System.out.flush();
-                }
+                bos.flush();
+            } catch (java.io.IOException pipeErr) {
+                if (ffErr.length() == 0) ffErr.append(pipeErr.getMessage());
             }
 
-            // Drain the final frame queued in pboRead (just written into pboWrite before swap)
-            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbos[pboRead]);
-            ByteBuffer last = GL15.glMapBuffer(GL21.GL_PIXEL_PACK_BUFFER, GL15.GL_READ_ONLY);
-            if (last != null) {
-                while (last.hasRemaining()) {
-                    ch.write(last);
-                }
-                GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
-            }
-            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
-            bos.flush();
-        } catch (java.io.IOException pipeErr) {
-            if (ffErr.length() == 0) ffErr.append(pipeErr.getMessage());
+            ffExit = ff.waitFor();
+            errReader.join(2000);
+        } finally {
+            VisualizerExporterDesign.setExporting(false);
+            if (alphaPass != null) alphaPass.dispose();
+            for (int pbo : pbos) GL15.glDeleteBuffers(pbo);
+            GL30.glDeleteFramebuffers(fboRender);
+            GL30.glDeleteFramebuffers(fboFlip);
+            GL11.glDeleteTextures(texRender);
+            GL11.glDeleteTextures(texFlip);
+            audio.shutdown();
+            GLFW.glfwDestroyWindow(win);
+            GLFW.glfwTerminate();
         }
-
-        int ffExit = ff.waitFor();
-        errReader.join(2000);
-
-        if (alphaPass != null) alphaPass.dispose();
-        for (int pbo : pbos) GL15.glDeleteBuffers(pbo);
-        GL30.glDeleteFramebuffers(fboRender);
-        GL30.glDeleteFramebuffers(fboFlip);
-        GL11.glDeleteTextures(texRender);
-        GL11.glDeleteTextures(texFlip);
-        audio.shutdown();
-        GLFW.glfwDestroyWindow(win);
-        GLFW.glfwTerminate();
 
         if (ffExit != 0) {
             System.out.println("ERROR FFmpeg exited with " + ffExit + ": " + ffErr.toString().replace('\n', ' '));
@@ -362,6 +371,8 @@ public class ExportWorker {
         String prof = cfg.videoCodecProfileIdx == 2 ? "baseline" : (cfg.videoCodecProfileIdx == 1 ? "main" : "high");
 
         if (encName.endsWith("_nvenc")) {
+            cmd.add("-vf");
+            cmd.add("scale=out_color_matrix=bt709");
             cmd.add("-c:v");
             cmd.add(encName);
             cmd.add("-preset");
@@ -380,17 +391,36 @@ public class ExportWorker {
             }
             cmd.add("-pix_fmt");
             cmd.add("yuv420p");
+            cmd.add("-colorspace");
+            cmd.add("bt709");
+            cmd.add("-color_primaries");
+            cmd.add("bt709");
+            cmd.add("-color_trc");
+            cmd.add("bt709");
         } else if (encName.endsWith("_vaapi")) {
-            int qp = cfg.videoBitrateMbps >= 20f ? 16 : (cfg.videoBitrateMbps >= 14f ? 18 : (cfg.videoBitrateMbps >= 8f ? 21 : 24));
+            int qp = cfg.videoBitrateMbps >= 24f ? 14
+                    : (cfg.videoBitrateMbps >= 18f ? 16
+                    : (cfg.videoBitrateMbps >= 12f ? 18
+                    : (cfg.videoBitrateMbps >= 8f ? 20 : 22)));
             cmd.add("-vf");
-            cmd.add("format=nv12,hwupload");
+            cmd.add("scale=out_color_matrix=bt709,format=nv12,hwupload");
             cmd.add("-c:v");
             cmd.add(encName);
             cmd.add("-rc_mode");
             cmd.add("CQP");
             cmd.add("-qp");
             cmd.add(String.valueOf(qp));
+            cmd.add("-colorspace");
+            cmd.add("bt709");
+            cmd.add("-color_primaries");
+            cmd.add("bt709");
+            cmd.add("-color_trc");
+            cmd.add("bt709");
         } else if ("libvpx-vp9".equals(encName)) {
+            if (!cfg.transparentBackground) {
+                cmd.add("-vf");
+                cmd.add("scale=out_color_matrix=bt709");
+            }
             cmd.add("-c:v");
             cmd.add("libvpx-vp9");
             cmd.add("-pix_fmt");
@@ -400,6 +430,13 @@ public class ExportWorker {
                 cmd.add("0");
                 cmd.add("-metadata:s:v:0");
                 cmd.add("alpha_mode=1");
+            } else {
+                cmd.add("-colorspace");
+                cmd.add("bt709");
+                cmd.add("-color_primaries");
+                cmd.add("bt709");
+                cmd.add("-color_trc");
+                cmd.add("bt709");
             }
             cmd.add("-row-mt");
             cmd.add("1");
@@ -418,6 +455,8 @@ public class ExportWorker {
             cmd.add("-bufsize");
             cmd.add((kbps * 2) + "k");
         } else if (encName.endsWith("_qsv") || encName.endsWith("_amf")) {
+            cmd.add("-vf");
+            cmd.add("scale=out_color_matrix=bt709");
             cmd.add("-c:v");
             cmd.add(encName);
             cmd.add("-b:v");
@@ -432,19 +471,37 @@ public class ExportWorker {
             }
             cmd.add("-pix_fmt");
             cmd.add("yuv420p");
+            cmd.add("-colorspace");
+            cmd.add("bt709");
+            cmd.add("-color_primaries");
+            cmd.add("bt709");
+            cmd.add("-color_trc");
+            cmd.add("bt709");
         } else {
+            cmd.add("-vf");
+            cmd.add("scale=out_color_matrix=bt709");
             cmd.add("-c:v");
             cmd.add(encName);
             cmd.add("-preset");
-            cmd.add("veryfast");
+            cmd.add("fast");
             cmd.add("-b:v");
             cmd.add(kbps + "k");
+            cmd.add("-maxrate");
+            cmd.add((kbps * 3 / 2) + "k");
+            cmd.add("-bufsize");
+            cmd.add((kbps * 2) + "k");
             if (!hevc) {
                 cmd.add("-profile:v");
                 cmd.add(prof);
             }
             cmd.add("-pix_fmt");
             cmd.add("yuv420p");
+            cmd.add("-colorspace");
+            cmd.add("bt709");
+            cmd.add("-color_primaries");
+            cmd.add("bt709");
+            cmd.add("-color_trc");
+            cmd.add("bt709");
         }
 
         if (includeAudio) {
