@@ -15,6 +15,7 @@ import com.daaw.avee.comp.Visualizer.Elements.Base.MVariableFloat;
 import com.daaw.avee.comp.Visualizer.Elements.Base.MeasuredVar;
 import com.daaw.avee.comp.Visualizer.Elements.Composition;
 import com.daaw.avee.comp.Visualizer.Graphic.GraphicsUtils;
+import com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager;
 import com.daaw.avee.headless.VideoFrameDecoder;
 import imgui.ImDrawList;
 import imgui.ImGui;
@@ -787,7 +788,7 @@ public class PropertyInspectorPanel {
         }
 
         boolean isModified = false;
-        if (beginAnchoredPropertyPopup(uid, 430.0f, 250.0f)) {
+        if (beginAnchoredPropertyPopup(uid, 430.0f, isFont ? 320.0f : 250.0f)) {
             renderPopupHeader(displayLabel, isFont ? "Font / Typeface" : "Asset / Media");
             ImString pathBuf = getPopupBuffer(uid + "#path", cur, 512);
 
@@ -821,6 +822,57 @@ public class PropertyInspectorPanel {
                     pathBuf.set(pickedVal);
                     isModified = true;
                 }
+            }
+            if (isFont) {
+                String liveVal = props.getPropertyString(key, "");
+                UnifiedFontManager.ParsedSpec parsedSpec = UnifiedFontManager.parseFontSpec(liveVal);
+                int curStyleIdx = 0;
+                if (parsedSpec.style == (java.awt.Font.BOLD | java.awt.Font.ITALIC)
+                        || "default_bold_italic".equals(parsedSpec.basePath) || "serif_bold_italic".equals(parsedSpec.basePath)) {
+                    curStyleIdx = 3;
+                } else if (parsedSpec.style == java.awt.Font.BOLD
+                        || "default_bold".equals(parsedSpec.basePath) || "serif_bold".equals(parsedSpec.basePath) || "monospace_bold".equals(parsedSpec.basePath)) {
+                    curStyleIdx = 1;
+                } else if (parsedSpec.style == java.awt.Font.ITALIC
+                        || "default_italic".equals(parsedSpec.basePath) || "serif_italic".equals(parsedSpec.basePath)) {
+                    curStyleIdx = 2;
+                }
+                String[] styleLabels = {"Style: Regular", "Style: Bold", "Style: Italic", "Style: Bold Italic"};
+                tmpCombo.set(curStyleIdx);
+                ImGui.setNextItemWidth(activePopupContentW * 0.44f);
+                if (ImGui.combo("##fontstyle_" + uid, tmpCombo, styleLabels)) {
+                    int newStyle = tmpCombo.get() == 1 ? java.awt.Font.BOLD
+                            : (tmpCombo.get() == 2 ? java.awt.Font.ITALIC
+                            : (tmpCombo.get() == 3 ? (java.awt.Font.BOLD | java.awt.Font.ITALIC) : java.awt.Font.PLAIN));
+                    String updated = UnifiedFontManager.applyStyleModifier(liveVal, newStyle);
+                    props.putPropertyStringValue(key, updated);
+                    pathBuf.set(updated);
+                    isModified = true;
+                }
+                String[] sysFamilies = UnifiedFontManager.getSystemFontFamilies();
+                if (sysFamilies.length > 0) {
+                    ImGui.sameLine(0.0f, 6.0f);
+                    String[] sysOpts = new String[sysFamilies.length + 1];
+                    sysOpts[0] = "System Font...";
+                    int sysSel = 0;
+                    String activeSys = parsedSpec.basePath.startsWith("system:") ? parsedSpec.basePath.substring("system:".length()).trim() : "";
+                    for (int si = 0; si < sysFamilies.length; si++) {
+                        sysOpts[si + 1] = sysFamilies[si];
+                        if (sysFamilies[si].equalsIgnoreCase(activeSys)) {
+                            sysSel = si + 1;
+                        }
+                    }
+                    tmpCombo.set(sysSel);
+                    ImGui.setNextItemWidth(activePopupContentW * 0.54f);
+                    if (ImGui.combo("##sysfont_" + uid, tmpCombo, sysOpts) && tmpCombo.get() > 0) {
+                        String pickedFamily = "system:" + sysFamilies[tmpCombo.get() - 1];
+                        String updated = UnifiedFontManager.applyStyleModifier(pickedFamily, parsedSpec.style);
+                        props.putPropertyStringValue(key, updated);
+                        pathBuf.set(updated);
+                        isModified = true;
+                    }
+                }
+                ImGui.textDisabled("Supports TTF/OTF/TTC/WOFF/PFB + auto-fallback for Vietnamese & Chinese");
             }
             if (allowCompositions && compCount <= 1) {
                 ImGui.textDisabled("Tip: Click '+ Comp' in Scene Hierarchy to create a Composition.");
@@ -1304,17 +1356,39 @@ public class PropertyInspectorPanel {
 
     private static String formatMediaOptionLabel(String val, boolean isFont) {
         if (val == null || val.isEmpty()) {
-            return isFont ? "Default" : "";
+            return isFont ? "Default (Noto Sans)" : "";
         }
         if (val.startsWith("composition:")) {
             return "Composition " + val.substring("composition:".length()) + " (" + val + ")";
         }
         if (isFont) {
-            if ("default_bold".equals(val)) return "Default Bold";
-            if ("internal_0".equals(val)) return "Great Vibes (internal_0)";
-            if ("internal_1".equals(val)) return "Noto Mono (internal_1)";
-            if ("internal_2".equals(val)) return "Orbitron Medium (internal_2)";
-            if ("internal_3".equals(val)) return "Orkney Light (internal_3)";
+            UnifiedFontManager.ParsedSpec parsed = UnifiedFontManager.parseFontSpec(val);
+            String base = parsed.basePath;
+            String label;
+            if (base.isEmpty() || "default".equals(base)) label = "Default (Noto Sans)";
+            else if ("default_bold".equals(base)) label = "Default Bold";
+            else if ("default_italic".equals(base)) label = "Default Italic";
+            else if ("default_bold_italic".equals(base)) label = "Default Bold Italic";
+            else if ("serif".equals(base)) label = "Serif";
+            else if ("serif_bold".equals(base)) label = "Serif Bold";
+            else if ("serif_italic".equals(base)) label = "Serif Italic";
+            else if ("serif_bold_italic".equals(base)) label = "Serif Bold Italic";
+            else if ("monospace".equals(base)) label = "Monospace";
+            else if ("monospace_bold".equals(base)) label = "Monospace Bold";
+            else if ("internal_0".equals(base)) label = "Great Vibes (internal_0)";
+            else if ("internal_1".equals(base)) label = "Noto Mono (internal_1)";
+            else if ("internal_2".equals(base)) label = "Orbitron Medium (internal_2)";
+            else if ("internal_3".equals(base)) label = "Orkney Light (internal_3)";
+            else if ("internal_4".equals(base)) label = "Noto Sans VN/Latin (internal_4)";
+            else if ("internal_5".equals(base)) label = "Droid Sans Fallback CJK (internal_5)";
+            else if (base.startsWith("system:")) label = "System: " + base.substring("system:".length());
+            else label = base;
+
+            if (parsed.ttcIndex > 0) label += " #" + parsed.ttcIndex;
+            if (parsed.style == (java.awt.Font.BOLD | java.awt.Font.ITALIC)) label += " [Bold Italic]";
+            else if (parsed.style == java.awt.Font.BOLD) label += " [Bold]";
+            else if (parsed.style == java.awt.Font.ITALIC) label += " [Italic]";
+            return label;
         }
         return val;
     }
@@ -1343,6 +1417,14 @@ public class PropertyInspectorPanel {
         if (isFont) {
             set.add("");
             set.add("default_bold");
+            set.add("default_italic");
+            set.add("default_bold_italic");
+            set.add("serif");
+            set.add("serif_bold");
+            set.add("monospace");
+            set.add("monospace_bold");
+            set.add("internal_4");
+            set.add("internal_5");
         }
         File ws = AppPreferences.getActiveWorkspaceFolder();
         if (ws != null && ws.isDirectory()) {
@@ -1353,7 +1435,7 @@ public class PropertyInspectorPanel {
                     if (!f.isFile()) continue;
                     String lower = f.getName().toLowerCase(Locale.ROOT);
                     if (isFont) {
-                        if (lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")) {
+                        if (UnifiedFontManager.isSupportedFontExtension(lower)) {
                             set.add("local:" + f.getName());
                         }
                     } else if (isVideoOnly) {
@@ -1496,11 +1578,15 @@ public class PropertyInspectorPanel {
             PointerBuffer filters;
             String desc;
             if (isFont) {
-                filters = stack.mallocPointer(3);
+                filters = stack.mallocPointer(7);
                 filters.put(stack.UTF8("*.ttf"));
                 filters.put(stack.UTF8("*.otf"));
                 filters.put(stack.UTF8("*.ttc"));
-                desc = "Fonts (*.ttf, *.otf, *.ttc)";
+                filters.put(stack.UTF8("*.otc"));
+                filters.put(stack.UTF8("*.woff"));
+                filters.put(stack.UTF8("*.pfb"));
+                filters.put(stack.UTF8("*.pfa"));
+                desc = "Fonts (*.ttf, *.otf, *.ttc, *.otc, *.woff, *.pfb)";
             } else if (isVideoOnly) {
                 filters = stack.mallocPointer(7);
                 filters.put(stack.UTF8("*.mp4"));

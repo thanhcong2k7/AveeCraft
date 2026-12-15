@@ -958,6 +958,9 @@ public class EditorVerifier {
         // Part 14 verification: 1080p60 export VideoFrameDecoder, streaming preview & NPOT mipmaps
         verifyPart14AssetQualityAndStreamingPreview(rc, audio, w, h, fbo);
 
+        // Part 15 verification: Unified multi-type font system (TTF/OTF/TTC/WOFF), Vietnamese/Chinese fallbacks & Export type boxes
+        verifyPart15UnifiedFontsAndExportTypeBoxes(rc, audio, w, h, fbo);
+
         System.out.println("ALL VERIFICATIONS PASSED (presets=" + testedPresets + ", video+audio+image+highlight+export+viz round-trip=OK)");
         audio.shutdown();
         GL30.glDeleteFramebuffers(fbo);
@@ -2809,5 +2812,200 @@ public class EditorVerifier {
         System.out.println("Part 14 verification OK (1080p60 export luma="
                 + java.util.Arrays.toString(sampledLuma)
                 + ", 25f previewMs=" + prevMs + "ms, NPOT 600x400 mipmaps preserved)");
+    }
+
+    private static byte[] wrapSfntAsWoff1(byte[] sfnt) {
+        java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(sfnt).order(java.nio.ByteOrder.BIG_ENDIAN);
+        int flavor = in.getInt(0);
+        int numTables = in.getShort(4) & 0xFFFF;
+        byte[][] compTables = new byte[numTables][];
+        int[] tags = new int[numTables];
+        int[] origLens = new int[numTables];
+        int[] checksums = new int[numTables];
+        int totalCompSize = 0;
+        for (int i = 0; i < numTables; i++) {
+            int rec = 12 + i * 16;
+            tags[i] = in.getInt(rec);
+            checksums[i] = in.getInt(rec + 4);
+            int off = in.getInt(rec + 8);
+            int len = in.getInt(rec + 12);
+            origLens[i] = len;
+            byte[] raw = new byte[len];
+            System.arraycopy(sfnt, off, raw, 0, len);
+            java.util.zip.Deflater def = new java.util.zip.Deflater();
+            def.setInput(raw);
+            def.finish();
+            byte[] tmp = new byte[len + 64];
+            int compLen = def.deflate(tmp);
+            def.end();
+            if (compLen > 0 && compLen < len) {
+                compTables[i] = java.util.Arrays.copyOf(tmp, compLen);
+            } else {
+                compTables[i] = raw;
+            }
+            totalCompSize += (compTables[i].length + 3) & ~3;
+        }
+        int dirEnd = 44 + numTables * 20;
+        java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(dirEnd + totalCompSize).order(java.nio.ByteOrder.BIG_ENDIAN);
+        out.putInt(0x774F4646); // 'wOFF'
+        out.putInt(flavor);
+        out.putInt(dirEnd + totalCompSize);
+        out.putShort((short) numTables);
+        out.putShort((short) 0);
+        out.putInt(sfnt.length);
+        out.putShort((short) 1);
+        out.putShort((short) 0);
+        out.putInt(0); out.putInt(0); out.putInt(0);
+        out.putInt(0); out.putInt(0);
+        int cursor = dirEnd;
+        for (int i = 0; i < numTables; i++) {
+            out.putInt(tags[i]);
+            out.putInt(cursor);
+            out.putInt(compTables[i].length);
+            out.putInt(origLens[i]);
+            out.putInt(checksums[i]);
+            cursor += (compTables[i].length + 3) & ~3;
+        }
+        cursor = dirEnd;
+        for (int i = 0; i < numTables; i++) {
+            out.position(cursor);
+            out.put(compTables[i]);
+            cursor += (compTables[i].length + 3) & ~3;
+        }
+        return out.array();
+    }
+
+    private static int renderTextAndCountLitPixels(RendererCore rc, DesktopAudioEngine audio, int w, int h, int fbo,
+                                                  String fontSpec, String text) {
+        CustomScene scene = CustomScene.Create();
+        CustomComposition comp = scene.createDataEntry();
+        comp.putChildTypeValue("Composition");
+        Element txtEl = ElementsFactory.create("Text", "", null);
+        CustomPropertiesList props = comp.createDataEntry();
+        txtEl.getCustomization(props, 0, n -> {});
+        props.putChildTypeValue("Text");
+        props.putPropertyStringValue("text", text);
+        props.putPropertyIntValue("fontSize", 44);
+        props.putPropertyIntValue("color", 0xFFFFFFFF);
+        props.putPropertyStringValue("typeFace", fontSpec);
+        props.putPropertyVec2fValue("position", new com.daaw.avee.Common.Vec2f(0.5f, 0.5f));
+        props.putPropertyVec2fValue("alignmentPosition", new com.daaw.avee.Common.Vec2f(0.5f, 0.5f));
+        rc.setThemeElements(scene);
+        for (int f = 0; f < 3; f++) {
+            Looper.drainMainQueue();
+            audio.tickFrame(0.016f);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+            GLES20.setRedirectFramebuffer0(fbo);
+            rc.onDrawFrame(null);
+            GLES20.setRedirectFramebuffer0(0);
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+        Bitmap bmp = GraphicsUtils.savePixels(0, 0, w, h, null);
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        int lit = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int px = bmp.getPixel(x, y);
+                int maxC = Math.max((px >> 16) & 0xFF, Math.max((px >> 8) & 0xFF, px & 0xFF));
+                if (maxC > 80) lit++;
+            }
+        }
+        bmp.recycle();
+        return lit;
+    }
+
+    private static void verifyPart15UnifiedFontsAndExportTypeBoxes(RendererCore rc, DesktopAudioEngine audio,
+                                                                    int w, int h, int fbo) throws Exception {
+        // 1) Multi-type font resolution (internal_0..5, logical styles, pipe modifiers, WOFF1, TTC)
+        String[] specs = {"", "default_bold", "default_italic", "default_bold_italic",
+                "serif", "serif_bold", "monospace", "monospace_bold",
+                "internal_0", "internal_1", "internal_2", "internal_3", "internal_4", "internal_5",
+                "internal_2|bold_italic"};
+        for (String spec : specs) {
+            android.graphics.Typeface tf = com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.resolveTypeface(spec);
+            if (tf == null || tf.getAwtFont() == null) {
+                throw new AssertionError("UnifiedFontManager returned null for spec: " + spec);
+            }
+        }
+        if (!com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.resolveTypeface("internal_2|bold").isBold()
+                || !com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.resolveTypeface("internal_2|italic").isItalic()) {
+            throw new AssertionError("Style modifier |bold / |italic not applied");
+        }
+
+        // Dynamic WOFF 1.0 test wrapped from bundled notomono-regular.ttf
+        byte[] notoBytes;
+        try (java.io.InputStream is = EditorVerifier.class.getResourceAsStream("/fonts/notomono-regular.ttf")) {
+            if (is == null) throw new AssertionError("Missing bundled /fonts/notomono-regular.ttf");
+            notoBytes = is.readAllBytes();
+        }
+        byte[] woffBytes = wrapSfntAsWoff1(notoBytes);
+        File tmpWoff = java.nio.file.Files.createTempFile("avee_test_", ".woff").toFile();
+        tmpWoff.deleteOnExit();
+        java.nio.file.Files.write(tmpWoff.toPath(), woffBytes);
+        String localWoffRef = VizArchiveManager.importLocalAsset(tmpWoff);
+        android.graphics.Typeface woffTf = com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.resolveTypeface(localWoffRef);
+        if (woffTf == null || !woffTf.getAwtFont().getFontName().toLowerCase(java.util.Locale.ROOT).contains("noto")) {
+            throw new AssertionError("WOFF1 font did not decode to expected font family: "
+                    + (woffTf != null ? woffTf.getAwtFont().getFontName() : "null"));
+        }
+
+        // Optional TTC test if NotoSansCJK-Regular.ttc exists on host
+        File sysTtc = new File("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc");
+        if (sysTtc.isFile()) {
+            android.graphics.Typeface ttc0 = com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.resolveTypeface(sysTtc.getAbsolutePath() + "#0");
+            android.graphics.Typeface ttc1 = com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.resolveTypeface(sysTtc.getAbsolutePath() + "#1");
+            if (ttc0 == null || ttc1 == null || !ttc0.getAwtFont().canDisplay('你')) {
+                throw new AssertionError("TTC collection resolution failed");
+            }
+        }
+
+        // 2) Vietnamese (NFC + NFD) & Chinese rendering via Orbitron (internal_2) proving integrated fallback works
+        String vnNfc = "Tiếng Việt ĂÂĐÊÔƠƯ ệ ữ ộ";
+        String vnNfd = "Tie\u0302\u0301ng Vie\u0323\u0302t A\u0306 A\u0302 \u0110 E\u0302 O\u0302 O\u031B U\u031B";
+        String zhText = "你好世界 音乐可视化 繁體中文";
+
+        int litVnNfc = renderTextAndCountLitPixels(rc, audio, w, h, fbo, "internal_2", vnNfc);
+        int litVnNfd = renderTextAndCountLitPixels(rc, audio, w, h, fbo, "internal_2", vnNfd);
+        int litZh = renderTextAndCountLitPixels(rc, audio, w, h, fbo, "internal_2", zhText);
+        int litCjkOne = renderTextAndCountLitPixels(rc, audio, w, h, fbo, "internal_2", "一");
+        int litCjkDragon = renderTextAndCountLitPixels(rc, audio, w, h, fbo, "internal_2", "龍");
+        if (litVnNfc < 100 || litVnNfd < 100 || litZh < 100) {
+            throw new AssertionError("Vietnamese/Chinese fallback rendered too few pixels: vnNfc="
+                    + litVnNfc + " vnNfd=" + litVnNfd + " zh=" + litZh);
+        }
+        if (litCjkOne == litCjkDragon) {
+            throw new AssertionError("Chinese characters rendered identically (possible tofu fallback): 一="
+                    + litCjkOne + " 龍=" + litCjkDragon);
+        }
+
+        // 3) ExportDialogPanel slider type-box numeric & time parser
+        if (Math.abs(ExportDialogPanel.parseExportNumericOrTime("25.5", false) - 25.5f) > 1e-4f) {
+            throw new AssertionError("Export numeric parse failed for 25.5");
+        }
+        if (Math.abs(ExportDialogPanel.parseExportNumericOrTime("12,5", false) - 12.5f) > 1e-4f) {
+            throw new AssertionError("Export comma parse failed for 12,5");
+        }
+        if (Math.abs(ExportDialogPanel.parseExportNumericOrTime("1:30", true) - 90.0f) > 1e-4f) {
+            throw new AssertionError("Export time parse failed for 1:30");
+        }
+        if (Math.abs(ExportDialogPanel.parseExportNumericOrTime("01:02:03.5", true) - 3723.5f) > 1e-4f) {
+            throw new AssertionError("Export time parse failed for 01:02:03.5");
+        }
+        if (Math.abs(ExportDialogPanel.parseExportNumericOrTime("15.5s", true) - 15.5f) > 1e-4f) {
+            throw new AssertionError("Export time parse failed for 15.5s");
+        }
+        if (ExportDialogPanel.parseExportNumericOrTime("abc", true) != null
+                || ExportDialogPanel.parseExportNumericOrTime("", false) != null) {
+            throw new AssertionError("Export parser should return null on invalid/empty input");
+        }
+
+        int part15GlErr = GL11.glGetError();
+        if (part15GlErr != 0) {
+            throw new AssertionError("GL error in Part 15 verification: " + part15GlErr);
+        }
+        System.out.println("Part 15 verification OK (WOFF1/TTC/styles OK, VN NFC=" + litVnNfc
+                + " NFD=" + litVnNfd + ", ZH=" + litZh + ", 一=" + litCjkOne + "/龍=" + litCjkDragon
+                + ", Export type-box parser OK)");
     }
 }

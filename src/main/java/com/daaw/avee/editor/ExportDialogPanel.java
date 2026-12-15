@@ -5,6 +5,7 @@ import com.daaw.avee.comp.Visualizer.Graphic.RendererCore;
 import com.daaw.avee.headless.AveeHeadlessServer;
 import imgui.ImGui;
 import imgui.flag.ImGuiInputTextFlags;
+import imgui.flag.ImGuiSliderFlags;
 import imgui.flag.ImGuiTreeNodeFlags;
 import imgui.flag.ImGuiWindowFlags;
 import imgui.type.ImBoolean;
@@ -37,6 +38,7 @@ public class ExportDialogPanel {
     private final ImBoolean compatWhChk = new ImBoolean(cfg.forceCompatibleWH);
     private final ImInt fpsVal = new ImInt(cfg.fps);
     private final float[] bitrateArr = new float[]{cfg.videoBitrateMbps};
+    private final ImString bitrateTextBuf = new ImString(String.format(Locale.US, "%.1f", cfg.videoBitrateMbps), 32);
     private final ImBoolean hqBlurChk = new ImBoolean(cfg.highQualityBlur);
     private final ImBoolean hideLogoChk = new ImBoolean(cfg.hideAppLogo);
     private final ImBoolean transparentBgChk = new ImBoolean(cfg.transparentBackground);
@@ -44,8 +46,11 @@ public class ExportDialogPanel {
     private final ImBoolean exportAudioChk = new ImBoolean(cfg.exportAudio);
     private final ImBoolean stereoChk = new ImBoolean(cfg.audioStereo);
     private final float[] audioBitrateArr = new float[]{cfg.audioBitrateKbps};
+    private final ImString audioBitrateTextBuf = new ImString(String.format(Locale.US, "%.0f", cfg.audioBitrateKbps), 32);
     private final float[] startSecArr = new float[]{0f};
+    private final ImString startTimeTextBuf = new ImString("0.0", 32);
     private final float[] endSecArr = new float[]{15f};
+    private final ImString endTimeTextBuf = new ImString("15.0", 32);
 
     private final ImInt savedEndpointCombo = new ImInt(0);
     private final ImString endpointNameStr = new ImString("", 128);
@@ -116,7 +121,15 @@ public class ExportDialogPanel {
                 fileNameStr.set(title.replaceAll("[^a-zA-Z0-9._ -]", "_").trim() + " exported");
             }
         }
+        syncSliderTextBuffers();
         formError = "";
+    }
+
+    private void syncSliderTextBuffers() {
+        bitrateTextBuf.set(String.format(Locale.US, "%.1f", bitrateArr[0]));
+        audioBitrateTextBuf.set(String.format(Locale.US, "%.0f", audioBitrateArr[0]));
+        startTimeTextBuf.set(String.format(Locale.US, "%.1f", startSecArr[0]));
+        endTimeTextBuf.set(String.format(Locale.US, "%.1f", endSecArr[0]));
     }
 
     public void openDialog(DesktopAudioEngine audio) {
@@ -287,6 +300,7 @@ public class ExportDialogPanel {
                     audioBitrateArr[0] = cfg.audioBitrateKbps;
                     stereoChk.set(cfg.audioStereo);
                     profileCombo.set(cfg.videoCodecProfileIdx);
+                    syncSliderTextBuffers();
                 }
             }
             if (ImGui.button("Match Preview (" + curW + "x" + curH + ")")) {
@@ -327,7 +341,8 @@ public class ExportDialogPanel {
                 fpsVal.set(Math.max(1, Math.min(240, fpsVal.get())));
                 presetCombo.set(0);
             }
-            if (ImGui.sliderFloat("Bitrate (Mbps)##exp_vbr", bitrateArr, 1.0f, 60.0f, "%.1f")) {
+            if (renderSliderWithTypeBox("Bitrate (Mbps)", "exp_vbr", bitrateArr, bitrateTextBuf,
+                    1.0f, 60.0f, 0.5f, 500.0f, "%.1f", false)) {
                 presetCombo.set(0);
             }
             ImGui.checkbox("High Quality Blur", hqBlurChk);
@@ -339,20 +354,28 @@ public class ExportDialogPanel {
             ImGui.checkbox("Export Audio", exportAudioChk);
             ImGui.sameLine();
             ImGui.checkbox("Stereo", stereoChk);
-            ImGui.sliderFloat("Audio Bitrate (Kbps)##exp_abr", audioBitrateArr, 96.0f, 512.0f, "%.0f");
+            renderSliderWithTypeBox("Audio Bitrate (Kbps)", "exp_abr", audioBitrateArr, audioBitrateTextBuf,
+                    96.0f, 512.0f, 32.0f, 1024.0f, "%.0f", false);
 
-            float maxTrackSec = (audio != null && audio.hasAudioLoaded())
+            boolean hasAudio = audio != null && audio.hasAudioLoaded();
+            float maxTrackSec = hasAudio
                     ? Math.max(1f, audio.getDurationMs() / 1000f)
                     : 600f;
-            ImGui.sliderFloat("Start Time (s)##exp_start", startSecArr, 0f, maxTrackSec, "%.1f");
-            ImGui.sliderFloat("End Time (s)##exp_end", endSecArr, 0.5f, maxTrackSec, "%.1f");
+            float maxInputSec = hasAudio ? maxTrackSec : 86400f;
+            renderSliderWithTypeBox("Start Time (s)", "exp_start", startSecArr, startTimeTextBuf,
+                    0f, maxTrackSec, 0f, maxInputSec, "%.1f", true);
+            renderSliderWithTypeBox("End Time (s)", "exp_end", endSecArr, endTimeTextBuf,
+                    0.5f, maxTrackSec, 0.5f, maxInputSec, "%.1f", true);
             if (endSecArr[0] < startSecArr[0] + 0.5f) {
                 endSecArr[0] = startSecArr[0] + 0.5f;
+                endTimeTextBuf.set(String.format(Locale.US, "%.1f", endSecArr[0]));
             }
-            if (audio != null && audio.hasAudioLoaded()) {
+            if (hasAudio) {
                 if (ImGui.button("Use Full Song (" + formatSec(maxTrackSec) + ")")) {
                     startSecArr[0] = 0f;
                     endSecArr[0] = maxTrackSec;
+                    startTimeTextBuf.set("0.0");
+                    endTimeTextBuf.set(String.format(Locale.US, "%.1f", endSecArr[0]));
                 }
             } else {
                 ImGui.textDisabled("No audio file loaded: will render with synthetic test signal.");
@@ -772,5 +795,89 @@ public class ExportDialogPanel {
     private static String formatSec(float sec) {
         int s = Math.max(0, Math.round(sec));
         return String.format(Locale.US, "%d:%02d", s / 60, s % 60);
+    }
+
+    private boolean renderSliderWithTypeBox(String label, String idSuffix, float[] valArr, ImString textBuf,
+                                            float sliderMin, float sliderMax, float inputMin, float inputMax,
+                                            String sliderFmt, boolean allowTimeFormat) {
+        boolean changed = false;
+        float itemW = ImGui.calcItemWidth();
+        float inputW = 84.0f;
+        float spacing = ImGui.getStyle().getItemInnerSpacingX();
+        float sliderW = Math.max(80.0f, itemW - inputW - spacing);
+
+        ImGui.setNextItemWidth(sliderW);
+        boolean slChanged = ImGui.sliderFloat("##sl_" + idSuffix, valArr, sliderMin, sliderMax,
+                sliderFmt, ImGuiSliderFlags.NoInput);
+        if (slChanged) {
+            textBuf.set(String.format(Locale.US, sliderFmt, valArr[0]));
+            changed = true;
+        }
+
+        ImGui.sameLine(0.0f, spacing);
+        ImGui.setNextItemWidth(inputW);
+        int flags = ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll;
+        boolean entered = ImGui.inputText("##txt_" + idSuffix, textBuf, flags);
+        boolean active = ImGui.isItemActive();
+        boolean deactivated = ImGui.isItemDeactivatedAfterEdit();
+
+        if ((active && !slChanged) || entered || deactivated) {
+            Float parsed = parseExportNumericOrTime(textBuf.get(), allowTimeFormat);
+            if (parsed != null) {
+                float clamped = Math.max(inputMin, Math.min(inputMax, parsed.floatValue()));
+                if (Float.compare(clamped, valArr[0]) != 0) {
+                    valArr[0] = clamped;
+                    changed = true;
+                }
+            }
+            if (entered || deactivated) {
+                textBuf.set(String.format(Locale.US, sliderFmt, valArr[0]));
+            }
+        } else if (!active) {
+            String expected = String.format(Locale.US, sliderFmt, valArr[0]);
+            if (!expected.equals(textBuf.get())) {
+                textBuf.set(expected);
+            }
+        }
+
+        ImGui.sameLine(0.0f, spacing);
+        ImGui.alignTextToFramePadding();
+        ImGui.textUnformatted(label);
+        return changed;
+    }
+
+    static Float parseExportNumericOrTime(String text, boolean allowTimeFormat) {
+        if (text == null) return null;
+        String s = text.trim();
+        if (s.isEmpty()) return null;
+        if (allowTimeFormat && s.contains(":")) {
+            String[] parts = s.split(":", -1);
+            if (parts.length == 2 || parts.length == 3) {
+                try {
+                    double total = 0.0;
+                    for (int i = 0; i < parts.length; i++) {
+                        String p = parts[i].trim().replace(',', '.');
+                        if (p.isEmpty()) return null;
+                        double v = Double.parseDouble(p);
+                        if (v < 0.0 || Double.isNaN(v) || Double.isInfinite(v)) return null;
+                        total = total * 60.0 + v;
+                    }
+                    return (float) total;
+                } catch (NumberFormatException ignored) {
+                    return null;
+                }
+            }
+            return null;
+        }
+        if (allowTimeFormat && (s.endsWith("s") || s.endsWith("S"))) {
+            s = s.substring(0, s.length() - 1).trim();
+        }
+        s = s.replace(',', '.');
+        try {
+            float v = Float.parseFloat(s);
+            return (Float.isNaN(v) || Float.isInfinite(v)) ? null : v;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 }

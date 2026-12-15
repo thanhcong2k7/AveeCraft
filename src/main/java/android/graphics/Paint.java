@@ -105,6 +105,16 @@ public class Paint {
         return tf.getAwtFont().deriveFont(textSize);
     }
 
+    public Font resolveFontForCodePoint(int codePoint) {
+        Typeface tf = (typeface != null) ? typeface : Typeface.DEFAULT;
+        return tf.resolveAwtFontForCodePoint(codePoint, textSize);
+    }
+
+    public boolean hasGlyph(String str) {
+        if (str == null || str.isEmpty()) return false;
+        return resolveFont().canDisplayUpTo(str) == -1;
+    }
+
     public static class FontMetrics {
         public float top;
         public float ascent;
@@ -143,8 +153,21 @@ public class Paint {
         if (text == null || text.isEmpty()) return 0f;
         Graphics2D g = DUMMY_IMG.createGraphics();
         try {
-            java.awt.FontMetrics m = g.getFontMetrics(resolveFont());
-            return (float) m.stringWidth(text);
+            Font base = resolveFont();
+            if (base.canDisplayUpTo(text) == -1) {
+                return (float) g.getFontMetrics(base).stringWidth(text);
+            }
+            float total = 0f;
+            int len = text.length();
+            for (int i = 0; i < len; ) {
+                int cp = text.codePointAt(i);
+                int cc = Character.charCount(cp);
+                String seg = text.substring(i, i + cc);
+                Font f = resolveFontForCodePoint(cp);
+                total += (float) g.getFontMetrics(f).stringWidth(seg);
+                i += cc;
+            }
+            return total;
         } finally {
             g.dispose();
         }
@@ -154,9 +177,16 @@ public class Paint {
         if (text == null || widths == null || count <= 0) return 0;
         Graphics2D g = DUMMY_IMG.createGraphics();
         try {
-            java.awt.FontMetrics m = g.getFontMetrics(resolveFont());
+            Font base = resolveFont();
+            java.awt.FontMetrics mBase = g.getFontMetrics(base);
             for (int i = 0; i < count; i++) {
-                widths[i] = (float) m.charWidth(text[index + i]);
+                char c = text[index + i];
+                if (base.canDisplay(c)) {
+                    widths[i] = (float) mBase.charWidth(c);
+                } else {
+                    Font fb = resolveFontForCodePoint(c);
+                    widths[i] = (float) g.getFontMetrics(fb).charWidth(c);
+                }
             }
             return count;
         } finally {
@@ -165,6 +195,10 @@ public class Paint {
     }
 
     public void getTextBounds(String text, int start, int end, Rect bounds) {
+        if (text == null) {
+            if (bounds != null) bounds.set(0, 0, 0, 0);
+            return;
+        }
         getTextBounds(text.substring(start, end).toCharArray(), 0, end - start, bounds);
     }
 
@@ -178,14 +212,49 @@ public class Paint {
         Graphics2D g = DUMMY_IMG.createGraphics();
         try {
             FontRenderContext frc = g.getFontRenderContext();
-            GlyphVector gv = resolveFont().createGlyphVector(frc, s);
-            Rectangle2D r = gv.getVisualBounds();
-            if (r.isEmpty()) {
-                java.awt.FontMetrics m = g.getFontMetrics(resolveFont());
-                bounds.set(0, -m.getAscent(), m.stringWidth(s), m.getDescent());
+            Font base = resolveFont();
+            if (base.canDisplayUpTo(s) == -1) {
+                GlyphVector gv = base.createGlyphVector(frc, s);
+                Rectangle2D r = gv.getVisualBounds();
+                if (r.isEmpty()) {
+                    java.awt.FontMetrics m = g.getFontMetrics(base);
+                    bounds.set(0, -m.getAscent(), m.stringWidth(s), m.getDescent());
+                } else {
+                    bounds.set((int) Math.floor(r.getMinX()), (int) Math.floor(r.getMinY()),
+                               (int) Math.ceil(r.getMaxX()), (int) Math.ceil(r.getMaxY()));
+                }
+                return;
+            }
+            float penX = 0f;
+            float minX = Float.POSITIVE_INFINITY;
+            float minY = Float.POSITIVE_INFINITY;
+            float maxX = Float.NEGATIVE_INFINITY;
+            float maxY = Float.NEGATIVE_INFINITY;
+            boolean any = false;
+            int len = s.length();
+            for (int i = 0; i < len; ) {
+                int cp = s.codePointAt(i);
+                int cc = Character.charCount(cp);
+                String seg = s.substring(i, i + cc);
+                Font f = resolveFontForCodePoint(cp);
+                GlyphVector gv = f.createGlyphVector(frc, seg);
+                Rectangle2D r = gv.getVisualBounds();
+                if (!r.isEmpty()) {
+                    minX = Math.min(minX, penX + (float) r.getMinX());
+                    minY = Math.min(minY, (float) r.getMinY());
+                    maxX = Math.max(maxX, penX + (float) r.getMaxX());
+                    maxY = Math.max(maxY, (float) r.getMaxY());
+                    any = true;
+                }
+                penX += (float) g.getFontMetrics(f).stringWidth(seg);
+                i += cc;
+            }
+            if (!any) {
+                java.awt.FontMetrics m = g.getFontMetrics(base);
+                bounds.set(0, -m.getAscent(), Math.round(penX), m.getDescent());
             } else {
-                bounds.set((int) Math.floor(r.getMinX()), (int) Math.floor(r.getMinY()),
-                           (int) Math.ceil(r.getMaxX()), (int) Math.ceil(r.getMaxY()));
+                bounds.set((int) Math.floor(minX), (int) Math.floor(minY),
+                           (int) Math.ceil(maxX), (int) Math.ceil(maxY));
             }
         } finally {
             g.dispose();

@@ -17,6 +17,7 @@ import com.daaw.avee.comp.Visualizer.Graphic.GraphicsUtils;
 import com.daaw.avee.comp.Visualizer.Graphic.RenderPassData;
 import com.daaw.avee.comp.Visualizer.Graphic.RenderState;
 import com.daaw.avee.comp.Visualizer.Graphic.SpriteFont;
+import com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager;
 import com.daaw.avee.comp.Visualizer.Graphic.VMatrix;
 import com.daaw.avee.comp.Visualizer.Graphic.VShaderProgram;
 import com.daaw.avee.comp.Visualizer.IDependencyResourceCounter;
@@ -129,8 +130,7 @@ public class TextElement extends Element {
         customPropertiesList.putPropertyIntAsRange("fontSize", this.fontSize, "appearance", 8, 100);
         String fontPath = getCustomFontPath();
         customPropertiesList.putPropertyStringAsAssetPr("typeFace", fontPath, "appearance", fontTypefaces);
-        if (iDependencyResourceCounter != null && fontPath != null && !fontPath.isEmpty()
-                && !"default_bold".equals(fontPath) && !fontPath.startsWith("internal_")) {
+        if (iDependencyResourceCounter != null && UnifiedFontManager.isExternalFontAsset(fontPath)) {
             iDependencyResourceCounter.PutDependencyResourceName(fontPath);
         }
     }
@@ -154,39 +154,7 @@ public class TextElement extends Element {
     @Override // com.daaw.avee.comp.Visualizer.Elements.Base.Element
     public boolean onCreateGLResources(RenderState renderState) {
         int min = Math.min((int) renderState.getRes().getMeter().measureScreenSpace(this.fontSize * 0.14f * 0.01f), this.maxfontSizePixelsLimit);
-        Typeface typeface = Typeface.DEFAULT;
-        String fontKey = this.customFontPath != null ? this.customFontPath : "";
-        if (fontKey.startsWith("internal_")) {
-            int colon = fontKey.indexOf(':');
-            if (colon > 0) {
-                fontKey = fontKey.substring(0, colon);
-            }
-        }
-        if ("".equals(fontKey)) {
-            typeface = Typeface.DEFAULT;
-        } else if ("default_bold".equals(fontKey)) {
-            typeface = Typeface.DEFAULT_BOLD;
-        } else {
-            Context appContext = PlayerCore.s().getAppContext();
-            try {
-                if ("internal_0".equals(fontKey) && appContext != null) {
-                    typeface = Typeface.createFromAsset(appContext.getAssets(), "fonts/greatvibes-regular.otf");
-                } else if ("internal_1".equals(fontKey) && appContext != null) {
-                    typeface = Typeface.createFromAsset(appContext.getAssets(), "fonts/notomono-regular.ttf");
-                } else if ("internal_2".equals(fontKey) && appContext != null) {
-                    typeface = Typeface.createFromAsset(appContext.getAssets(), "fonts/orbitron-medium.otf");
-                } else if ("internal_3".equals(fontKey) && appContext != null) {
-                    typeface = Typeface.createFromAsset(appContext.getAssets(), "fonts/orkney-light.otf");
-                } else {
-                    java.io.File fontFile = com.daaw.avee.comp.AlbumArt.AlbumArtCore.resolveLocalOrFile(fontKey);
-                    if (fontFile != null && fontFile.isFile()) {
-                        typeface = Typeface.createFromFile(fontFile);
-                    }
-                }
-            } catch (Exception unused) {
-                typeface = Typeface.DEFAULT;
-            }
-        }
+        Typeface typeface = UnifiedFontManager.resolveTypeface(this.customFontPath);
         SpriteFont spriteFont = this.font1;
         if (spriteFont != null) {
             spriteFont.dispose();
@@ -203,6 +171,7 @@ public class TextElement extends Element {
             return;
         }
         String measureText = renderState.res.meter.measureText(this.text);
+        this.font1.ensureGlyphsForText(measureText);
         new Vec2i(0, 0);
         Vec2i measureText2 = renderState.res.getFontRenderer().measureText(this.font1, measureText);
         RectF measureDrawRect = measureDrawRect(renderState.res.meter, measureText2);

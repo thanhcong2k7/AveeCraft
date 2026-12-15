@@ -16,6 +16,7 @@ import com.daaw.avee.comp.Visualizer.Elements.ElementsFactory;
 import com.daaw.avee.comp.Visualizer.Graphic.AlphaUnpremultiplyPass;
 import com.daaw.avee.comp.Visualizer.Graphic.GraphicsUtils;
 import com.daaw.avee.comp.Visualizer.Graphic.RendererCore;
+import com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager;
 import com.daaw.avee.mcp.AveeSceneService;
 import com.daaw.avee.mcp.McpBridgeServer;
 import com.daaw.avee.mcp.McpStdioServer;
@@ -24,6 +25,7 @@ import imgui.ImDrawList;
 import imgui.ImFont;
 import imgui.ImFontAtlas;
 import imgui.ImFontConfig;
+import imgui.ImFontGlyphRangesBuilder;
 import imgui.ImGui;
 import imgui.ImGuiViewport;
 import imgui.app.Application;
@@ -206,17 +208,21 @@ public class AveeEditorApp extends Application implements SceneHost {
     @Override
     protected void initImGui(Configuration config) {
         super.initImGui(config);
-        String fontPath = null;
-        String[] candidates = {
-                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "C:/Windows/Fonts/segoeui.ttf",
-                "C:/Windows/Fonts/arial.ttf"
-        };
-        for (String c : candidates) {
-            if (new File(c).isFile()) {
-                fontPath = c;
-                break;
+        File bundledLatin = UnifiedFontManager.ensureBundledFontExtracted("fonts/fallback-latin.ttf");
+        File bundledCjk = UnifiedFontManager.ensureBundledFontExtracted("fonts/fallback-cjk.ttf");
+        String fontPath = (bundledLatin != null && bundledLatin.isFile()) ? bundledLatin.getAbsolutePath() : null;
+        if (fontPath == null) {
+            String[] candidates = {
+                    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "C:/Windows/Fonts/segoeui.ttf",
+                    "C:/Windows/Fonts/arial.ttf"
+            };
+            for (String c : candidates) {
+                if (new File(c).isFile()) {
+                    fontPath = c;
+                    break;
+                }
             }
         }
         if (fontPath != null) {
@@ -224,6 +230,15 @@ public class AveeEditorApp extends Application implements SceneHost {
             fonts.clear();
             ImFontConfig cfg = new ImFontConfig();
             ImFont loaded = fonts.addFontFromFileTTF(fontPath, 15.0f, cfg, fonts.getGlyphRangesVietnamese());
+            if (loaded != null && bundledCjk != null && bundledCjk.isFile()) {
+                ImFontConfig cjkCfg = new ImFontConfig();
+                cjkCfg.setMergeMode(true);
+                ImFontGlyphRangesBuilder cjkBuilder = new ImFontGlyphRangesBuilder();
+                cjkBuilder.addRanges(fonts.getGlyphRangesChineseSimplifiedCommon());
+                cjkBuilder.addRanges(new short[]{0x3000, 0x303F, (short) 0xFF00, (short) 0xFFEF, 0});
+                fonts.addFontFromFileTTF(bundledCjk.getAbsolutePath(), 15.5f, cjkCfg, cjkBuilder.buildRanges());
+                cjkCfg.destroy();
+            }
             boolean built = (loaded != null) && fonts.build();
             cfg.destroy();
             if (!built) {

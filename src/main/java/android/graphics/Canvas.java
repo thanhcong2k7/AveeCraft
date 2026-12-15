@@ -80,7 +80,7 @@ public class Canvas {
     }
 
     public void drawText(String text, float x, float y, Paint paint) {
-        if (g == null || text == null) return;
+        if (g == null || text == null || text.isEmpty()) return;
         applyPaint(paint, false);
         float drawX = x;
         if (paint != null) {
@@ -88,7 +88,24 @@ public class Canvas {
             if (paint.getTextAlign() == Paint.Align.CENTER) drawX -= w * 0.5f;
             else if (paint.getTextAlign() == Paint.Align.RIGHT) drawX -= w;
         }
-        g.drawString(text, drawX, y);
+        Font base = g.getFont();
+        if (paint == null || base.canDisplayUpTo(text) == -1) {
+            g.drawString(text, drawX, y);
+            return;
+        }
+        int len = text.length();
+        float curX = drawX;
+        for (int i = 0; i < len; ) {
+            int cp = text.codePointAt(i);
+            int cc = Character.charCount(cp);
+            String seg = text.substring(i, i + cc);
+            Font rf = paint.resolveFontForCodePoint(cp);
+            g.setFont(rf);
+            g.drawString(seg, curX, y);
+            curX += (float) g.getFontMetrics(rf).stringWidth(seg);
+            i += cc;
+        }
+        g.setFont(base);
     }
 
     public void drawText(char[] text, int index, int count, float x, float y, Paint paint) {
