@@ -234,9 +234,10 @@ jobs:
             --input build/package-input \
             --main-jar "AveeCraft-1.0.0.jar" \
             --main-class com.daaw.avee.editor.AveeEditorApp \
-            --add-modules java.base,java.desktop,java.logging,java.management,java.naming,java.sql,java.xml,jdk.unsupported \
-            --java-options "-Xms256m" \
-            --java-options "-Xmx2048m" \
+            --add-modules java.base,java.desktop,java.logging,java.management,java.naming,java.sql,java.xml,jdk.unsupported,jdk.crypto.ec,jdk.accessibility \
+            --java-options "-XX:InitialRAMPercentage=5.0" \
+            --java-options "-XX:MinRAMPercentage=25.0" \
+            --java-options "-XX:MaxRAMPercentage=50.0" \
             "${EXTRA_JAVA_OPTS[@]}" \
             --dest build/jpackage
 

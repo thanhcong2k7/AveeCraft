@@ -26,8 +26,12 @@ import imgui.flag.ImGuiCond;
 import imgui.flag.ImGuiInputTextFlags;
 import imgui.flag.ImGuiSliderFlags;
 import imgui.flag.ImGuiTreeNodeFlags;
+import imgui.flag.ImGuiWindowFlags;
 import imgui.type.ImInt;
 import imgui.type.ImString;
+import java.awt.FontMetrics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -36,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -97,6 +102,26 @@ public class PropertyInspectorPanel {
     private CustomScene activeScene = null;
     private final ScreenColorPicker colorPicker = new ScreenColorPicker();
 
+    private boolean pendingOpenFontChooser = false;
+    private CustomPropertiesList fontChooserProps = null;
+    private String fontChooserKey = null;
+    private String[] fontChooserParts = null;
+    private final ImString fontChooserSearch = new ImString("", 128);
+    private int fontChooserFilterMode = 0; // 0=All, 1=Built-in & Assets, 2=System Fonts
+    private final Map<String, Integer> fontPreviewCache = new LinkedHashMap<String, Integer>(32, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+            if (size() > 96) {
+                Integer tex = eldest.getValue();
+                if (tex != null && tex.intValue() != 0) {
+                    GL11.glDeleteTextures(tex.intValue());
+                }
+                return true;
+            }
+            return false;
+        }
+    };
+
     public ScreenColorPicker getColorPicker() {
         return colorPicker;
     }
@@ -126,7 +151,11 @@ public class PropertyInspectorPanel {
         ImGui.textDisabled("Click any property or value box to edit (sliders + manual input)");
         ImGui.separator();
 
-        return renderPropertiesGrouped(props, 0, "");
+        boolean changed = renderPropertiesGrouped(props, 0, "");
+        if (renderFontChooserModal()) {
+            changed = true;
+        }
+        return changed;
     }
 
     private boolean renderPropertiesGrouped(CustomPropertiesList props, int depth, String pathPrefix) {
@@ -865,8 +894,9 @@ public class PropertyInspectorPanel {
                     tmpCombo.set(sysSel);
                     ImGui.setNextItemWidth(activePopupContentW * 0.54f);
                     if (ImGui.combo("##sysfont_" + uid, tmpCombo, sysOpts) && tmpCombo.get() > 0) {
-                        String pickedFamily = "system:" + sysFamilies[tmpCombo.get() - 1];
-                        String updated = UnifiedFontManager.applyStyleModifier(pickedFamily, parsedSpec.style);
+                        String pickedFamily = sysFamilies[tmpCombo.get() - 1];
+                        String imported = UnifiedFontManager.importSystemFontToWorkspace(pickedFamily);
+                        String updated = UnifiedFontManager.applyStyleModifier(imported, parsedSpec.style);
                         props.putPropertyStringValue(key, updated);
                         pathBuf.set(updated);
                         isModified = true;
@@ -878,7 +908,17 @@ public class PropertyInspectorPanel {
                 ImGui.textDisabled("Tip: Click '+ Comp' in Scene Hierarchy to create a Composition.");
             }
 
-            String browseLabel = isFont ? "Browse Font...##br_" + uid
+            if (isFont) {
+                if (ImGui.button("Font Chooser (Previews)...##fch_" + uid)) {
+                    fontChooserProps = props;
+                    fontChooserKey = key;
+                    fontChooserParts = parts;
+                    pendingOpenFontChooser = true;
+                    ImGui.closeCurrentPopup();
+                }
+                ImGui.sameLine();
+            }
+            String browseLabel = isFont ? "Browse File...##br_" + uid
                     : (isVideoOnly ? "Browse Video...##br_" + uid
                     : (isMask ? "Browse Alpha Mask...##br_" + uid : "Browse Image / Video...##br_" + uid));
             if (ImGui.button(browseLabel)) {
@@ -1571,6 +1611,221 @@ public class PropertyInspectorPanel {
             }
         }
         thumbCache.clear();
+        for (Integer tex : fontPreviewCache.values()) {
+            if (tex != null && tex.intValue() != 0) {
+                GL11.glDeleteTextures(tex.intValue());
+            }
+        }
+        fontPreviewCache.clear();
+    }
+
+    private static class FontChooserRow {
+        final String title;
+        final String badge;
+        final String fontSpec;
+        final boolean isSystemFamily;
+
+        FontChooserRow(String title, String badge, String fontSpec, boolean isSystemFamily) {
+            this.title = title;
+            this.badge = badge;
+            this.fontSpec = fontSpec;
+            this.isSystemFamily = isSystemFamily;
+        }
+    }
+
+    private boolean renderFontChooserModal() {
+        if (pendingOpenFontChooser) {
+            pendingOpenFontChooser = false;
+            ImGui.openPopup("Font Chooser##AveeFontChooser");
+        }
+        ImGui.setNextWindowSize(680.0f, 520.0f, ImGuiCond.Appearing);
+        boolean modified = false;
+        if (ImGui.beginPopupModal("Font Chooser##AveeFontChooser", ImGuiWindowFlags.NoCollapse)) {
+            if (fontChooserProps == null || fontChooserKey == null) {
+                ImGui.closeCurrentPopup();
+                ImGui.endPopup();
+                return false;
+            }
+
+            String curRaw = fontChooserProps.getPropertyString(fontChooserKey, "");
+            UnifiedFontManager.ParsedSpec curParsed = UnifiedFontManager.parseFontSpec(curRaw);
+
+            ImGui.setNextItemWidth(300.0f);
+            ImGui.inputTextWithHint("##fc_search", "Search installed & asset fonts...", fontChooserSearch);
+            ImGui.sameLine();
+            if (renderChooserFilterBtn("All", fontChooserFilterMode == 0)) fontChooserFilterMode = 0;
+            ImGui.sameLine();
+            if (renderChooserFilterBtn("Built-in / Assets", fontChooserFilterMode == 1)) fontChooserFilterMode = 1;
+            ImGui.sameLine();
+            if (renderChooserFilterBtn("System (AWT)", fontChooserFilterMode == 2)) fontChooserFilterMode = 2;
+
+            String query = fontChooserSearch.get().trim().toLowerCase(Locale.ROOT);
+            List<FontChooserRow> rows = new ArrayList<>();
+            if (fontChooserFilterMode != 2) {
+                List<String> builtIns = buildMediaOptions(fontChooserParts, true, false, 0);
+                for (String spec : builtIns) {
+                    String label = formatMediaOptionLabel(spec, true);
+                    String badge = spec.startsWith("local:") ? "Asset" : "Built-in";
+                    if (query.isEmpty() || label.toLowerCase(Locale.ROOT).contains(query) || spec.toLowerCase(Locale.ROOT).contains(query)) {
+                        rows.add(new FontChooserRow(label, badge, spec, false));
+                    }
+                }
+            }
+            if (fontChooserFilterMode != 1) {
+                for (String fam : UnifiedFontManager.getAwtSystemFontFamilies()) {
+                    if (query.isEmpty() || fam.toLowerCase(Locale.ROOT).contains(query)) {
+                        boolean hasFile = UnifiedFontManager.resolveSystemFontFile(fam) != null;
+                        rows.add(new FontChooserRow(fam, hasFile ? "System->Asset" : "System", "system:" + fam, true));
+                    }
+                }
+            }
+
+            ImGui.textDisabled(rows.size() + " font(s) — selecting a System font imports its file into workspace assets for .viz export");
+            ImGui.separator();
+
+            float rowH = 44.0f;
+            float listH = Math.max(180.0f, ImGui.getContentRegionAvailY() - 36.0f);
+            if (ImGui.beginChild("##FontChooserList", 0.0f, listH, true)) {
+                int total = rows.size();
+                if (total == 0) {
+                    ImGui.textDisabled("No fonts match \"" + fontChooserSearch.get().trim() + "\".");
+                } else {
+                    float scrollY = ImGui.getScrollY();
+                    float winH = ImGui.getWindowHeight();
+                    int first = Math.max(0, (int) Math.floor(scrollY / rowH) - 2);
+                    int last = Math.min(total - 1, (int) Math.ceil((scrollY + winH) / rowH) + 2);
+                    if (first > 0) {
+                        ImGui.dummy(1.0f, first * rowH);
+                    }
+                    ImDrawList dl = ImGui.getWindowDrawList();
+                    float availW = Math.max(240.0f, ImGui.getContentRegionAvailX());
+                    float previewW = Math.min(280.0f, Math.max(170.0f, availW * 0.44f));
+                    float previewH = 32.0f;
+
+                    for (int i = first; i <= last; i++) {
+                        FontChooserRow row = rows.get(i);
+                        float x = ImGui.getCursorScreenPosX();
+                        float y = ImGui.getCursorScreenPosY();
+                        boolean isSel = !row.fontSpec.isEmpty() && row.fontSpec.equalsIgnoreCase(curParsed.basePath);
+                        boolean clicked = ImGui.invisibleButton("##fcrow_" + i, availW, rowH);
+                        boolean hovered = ImGui.isItemHovered();
+
+                        int bg = isSel ? ImGui.getColorU32(0.16f, 0.34f, 0.50f, 0.90f)
+                                : (hovered ? ImGui.getColorU32(0.18f, 0.23f, 0.31f, 0.92f)
+                                : ImGui.getColorU32(0.11f, 0.13f, 0.18f, 0.80f));
+                        int br = (hovered || isSel) ? ImGui.getColorU32(0.24f, 0.78f, 0.98f, 0.92f)
+                                : ImGui.getColorU32(0.23f, 0.27f, 0.35f, 0.70f);
+                        dl.addRectFilled(x, y + 1f, x + availW, y + rowH - 2f, bg, 5.0f);
+                        dl.addRect(x, y + 1f, x + availW, y + rowH - 2f, br, 5.0f, 0, 1.0f);
+
+                        float pBoxX = x + availW - previewW - 8.0f;
+                        float pBoxY = y + (rowH - previewH) * 0.5f;
+                        dl.addRectFilled(pBoxX, pBoxY, pBoxX + previewW, pBoxY + previewH,
+                                ImGui.getColorU32(0.07f, 0.08f, 0.11f, 1.0f), 4.0f);
+                        dl.addRect(pBoxX, pBoxY, pBoxX + previewW, pBoxY + previewH,
+                                ImGui.getColorU32(0.26f, 0.31f, 0.40f, 0.90f), 4.0f, 0, 1.0f);
+
+                        int previewTex = getOrCreateFontPreviewTex(row.fontSpec);
+                        if (previewTex != 0) {
+                            dl.addImage(previewTex, pBoxX + 4f, pBoxY + 2f, pBoxX + previewW - 4f, pBoxY + previewH - 2f,
+                                    0f, 0f, 1f, 1f);
+                        }
+
+                        dl.pushClipRect(x + 8f, y + 2f, pBoxX - 8f, y + rowH - 2f, true);
+                        dl.addText(x + 10f, y + 6f, ImGui.getColorU32(0.94f, 0.96f, 1.0f, 1.0f), row.title);
+                        dl.addText(x + 10f, y + 22f, ImGui.getColorU32(0.56f, 0.64f, 0.76f, 1.0f), "[" + row.badge + "]");
+                        dl.popClipRect();
+
+                        if (clicked) {
+                            String chosenBase = row.isSystemFamily
+                                    ? UnifiedFontManager.importSystemFontToWorkspace(row.title)
+                                    : row.fontSpec;
+                            String finalSpec = UnifiedFontManager.applyStyleModifier(chosenBase, curParsed.style);
+                            fontChooserProps.putPropertyStringValue(fontChooserKey, finalSpec);
+                            popupBuffers.remove(activePopupUid + "#path");
+                            modified = true;
+                            ImGui.closeCurrentPopup();
+                        }
+                    }
+                    int tail = total - 1 - last;
+                    if (tail > 0) {
+                        ImGui.dummy(1.0f, tail * rowH);
+                    }
+                }
+            }
+            ImGui.endChild();
+
+            if (ImGui.button("Close##fc_close", 100.0f, 0.0f)) {
+                ImGui.closeCurrentPopup();
+            }
+            ImGui.endPopup();
+        }
+        return modified;
+    }
+
+    private static boolean renderChooserFilterBtn(String label, boolean active) {
+        if (active) {
+            ImGui.pushStyleColor(ImGuiCol.Button, 0.20f, 0.50f, 0.76f, 1.0f);
+        }
+        boolean clicked = ImGui.button(label + "##fc_flt");
+        if (active) {
+            ImGui.popStyleColor();
+        }
+        return clicked;
+    }
+
+    private int getOrCreateFontPreviewTex(String fontSpec) {
+        String key = fontSpec != null ? fontSpec : "";
+        Integer cached = fontPreviewCache.get(key);
+        if (cached != null) return cached.intValue();
+
+        int pw = 264;
+        int ph = 28;
+        BufferedImage img = new BufferedImage(pw, ph, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g.setColor(new java.awt.Color(236, 244, 255, 255));
+            java.awt.Font primary = UnifiedFontManager.resolveTypeface(key).getAwtFont().deriveFont(17.0f);
+            String sample = "AaBb 123 Tiếng Việt 你好";
+            FontMetrics fmBase = g.getFontMetrics(primary);
+            float baselineY = Math.min(ph - 5.0f, (ph + fmBase.getAscent() - fmBase.getDescent()) * 0.5f);
+            float curX = 4.0f;
+            for (int i = 0; i < sample.length() && curX < pw - 6.0f; ) {
+                int cp = sample.codePointAt(i);
+                int cc = Character.charCount(cp);
+                String seg = sample.substring(i, i + cc);
+                java.awt.Font f = UnifiedFontManager.resolveAwtFontForCodePoint(primary, cp, 17.0f);
+                g.setFont(f);
+                g.drawString(seg, curX, baselineY);
+                curX += (float) g.getFontMetrics(f).stringWidth(seg);
+                i += cc;
+            }
+        } finally {
+            g.dispose();
+        }
+
+        int[] argb = img.getRGB(0, 0, pw, ph, null, 0, pw);
+        ByteBuffer buf = ByteBuffer.allocateDirect(pw * ph * 4).order(ByteOrder.nativeOrder());
+        for (int px : argb) {
+            buf.put((byte) ((px >> 16) & 0xFF));
+            buf.put((byte) ((px >> 8) & 0xFF));
+            buf.put((byte) (px & 0xFF));
+            buf.put((byte) ((px >> 24) & 0xFF));
+        }
+        buf.flip();
+        int tex = GL11.glGenTextures();
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, pw, ph, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+        fontPreviewCache.put(key, tex);
+        return tex;
     }
 
     private static File openAssetFileDialog(boolean isFont, boolean isVideoOnly) {

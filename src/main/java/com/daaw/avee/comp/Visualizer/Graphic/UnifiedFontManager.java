@@ -4,21 +4,26 @@ import android.content.Context;
 import android.graphics.Typeface;
 import com.daaw.avee.PlayerCore;
 import com.daaw.avee.comp.AlbumArt.AlbumArtCore;
+import com.daaw.avee.editor.VizArchiveManager;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.zip.Inflater;
@@ -42,6 +47,19 @@ public final class UnifiedFontManager {
     private static volatile Font fallbackLatin = null;
     private static volatile Font fallbackCjk = null;
     private static volatile String[] cachedSystemFamilies = null;
+    private static volatile Map<String, SystemFontFileRef> systemFontFileIndex = null;
+
+    public static final class SystemFontFileRef {
+        public final File file;
+        public final int ttcIndex;
+        public final boolean regular;
+
+        SystemFontFileRef(File file, int ttcIndex, boolean regular) {
+            this.file = file;
+            this.ttcIndex = ttcIndex;
+            this.regular = regular;
+        }
+    }
 
     private UnifiedFontManager() {}
 
@@ -482,6 +500,239 @@ public final class UnifiedFontManager {
         } catch (Throwable t) {
             cachedSystemFamilies = new String[0];
             return cachedSystemFamilies;
+        }
+    }
+
+    public static List<String> getAwtSystemFontFamilies() {
+        return Arrays.asList(getSystemFontFamilies());
+    }
+
+    public static File resolveSystemFontFile(String familyName) {
+        SystemFontFileRef ref = resolveSystemFontRef(familyName);
+        return ref != null ? ref.file : null;
+    }
+
+    public static int resolveSystemFontTtcIndex(String familyName) {
+        SystemFontFileRef ref = resolveSystemFontRef(familyName);
+        return ref != null ? ref.ttcIndex : 0;
+    }
+
+    /**
+     * Imports an AWT system font's physical file (when available on the OS) into the active workspace
+     * so it appears in workspace assets and gets bundled into exported .viz archives.
+     * Falls back to "system:&lt;familyName&gt;" for virtual/logical AWT families with no backing file.
+     */
+    public static String importSystemFontToWorkspace(String familyName) {
+        if (familyName == null || familyName.trim().isEmpty()) {
+            return "";
+        }
+        String clean = familyName.trim();
+        SystemFontFileRef ref = resolveSystemFontRef(clean);
+        if (ref != null && ref.file != null && ref.file.isFile()) {
+            try {
+                String localRef = VizArchiveManager.importLocalAsset(ref.file);
+                return ref.ttcIndex > 0 ? (localRef + "#" + ref.ttcIndex) : localRef;
+            } catch (Exception ignored) {
+            }
+        }
+        return "system:" + clean;
+    }
+
+    private static SystemFontFileRef resolveSystemFontRef(String familyName) {
+        if (familyName == null || familyName.trim().isEmpty()) return null;
+        Map<String, SystemFontFileRef> index = ensureSystemFontIndex();
+        String norm = normalizeFontKey(familyName);
+        SystemFontFileRef ref = index.get(norm);
+        if (ref != null && ref.file.isFile()) return ref;
+        String stripped = familyName.trim().toLowerCase(Locale.ROOT);
+        ref = index.get(stripped);
+        if (ref != null && ref.file.isFile()) return ref;
+        return null;
+    }
+
+    private static String normalizeFontKey(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                sb.append(Character.toLowerCase(c));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static Map<String, SystemFontFileRef> ensureSystemFontIndex() {
+        Map<String, SystemFontFileRef> cached = systemFontFileIndex;
+        if (cached != null) return cached;
+        synchronized (UnifiedFontManager.class) {
+            if (systemFontFileIndex != null) return systemFontFileIndex;
+            Map<String, SystemFontFileRef> idx = new HashMap<>();
+            for (File dir : getOsFontDirectories()) {
+                scanFontDir(dir, 0, idx);
+            }
+            systemFontFileIndex = Collections.unmodifiableMap(idx);
+            return systemFontFileIndex;
+        }
+    }
+
+    private static List<File> getOsFontDirectories() {
+        List<File> dirs = new ArrayList<>();
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        String home = System.getProperty("user.home", "");
+        if (os.contains("win")) {
+            String winDir = System.getenv("WINDIR");
+            if (winDir == null || winDir.isEmpty()) winDir = "C:\\Windows";
+            dirs.add(new File(winDir, "Fonts"));
+            String localApp = System.getenv("LOCALAPPDATA");
+            if (localApp != null && !localApp.isEmpty()) {
+                dirs.add(new File(localApp, "Microsoft\\Windows\\Fonts"));
+            }
+        } else if (os.contains("mac")) {
+            dirs.add(new File("/System/Library/Fonts"));
+            dirs.add(new File("/Library/Fonts"));
+            if (!home.isEmpty()) dirs.add(new File(home, "Library/Fonts"));
+        } else {
+            dirs.add(new File("/usr/share/fonts"));
+            dirs.add(new File("/usr/local/share/fonts"));
+            if (!home.isEmpty()) {
+                dirs.add(new File(home, ".local/share/fonts"));
+                dirs.add(new File(home, ".fonts"));
+            }
+        }
+        return dirs;
+    }
+
+    private static void scanFontDir(File dir, int depth, Map<String, SystemFontFileRef> idx) {
+        if (dir == null || !dir.isDirectory() || depth > 4) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isDirectory()) {
+                scanFontDir(f, depth + 1, idx);
+            } else if (f.isFile()) {
+                String lower = f.getName().toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".ttf") || lower.endsWith(".otf")
+                        || lower.endsWith(".ttc") || lower.endsWith(".otc")) {
+                    indexSfntFile(f, idx);
+                }
+            }
+        }
+    }
+
+    private static void indexSfntFile(File f, Map<String, SystemFontFileRef> idx) {
+        String fname = f.getName();
+        int dot = fname.lastIndexOf('.');
+        String stem = dot > 0 ? fname.substring(0, dot) : fname;
+        boolean stemRegular = stem.toLowerCase(Locale.ROOT).contains("regular")
+                || (!stem.toLowerCase(Locale.ROOT).contains("bold")
+                && !stem.toLowerCase(Locale.ROOT).contains("italic")
+                && !stem.toLowerCase(Locale.ROOT).contains("oblique"));
+        putFontRef(idx, stem, new SystemFontFileRef(f, 0, stemRegular));
+
+        try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+            long fileLen = raf.length();
+            if (fileLen < 12) return;
+            int sig = raf.readInt();
+            int[] faceOffsets;
+            if (sig == 0x74746366) { // 'ttcf'
+                raf.readInt(); // version
+                int numFonts = raf.readInt();
+                if (numFonts <= 0 || numFonts > 64) return;
+                faceOffsets = new int[numFonts];
+                for (int i = 0; i < numFonts; i++) {
+                    faceOffsets[i] = raf.readInt();
+                }
+            } else {
+                faceOffsets = new int[]{0};
+            }
+
+            for (int faceIdx = 0; faceIdx < faceOffsets.length; faceIdx++) {
+                int off = faceOffsets[faceIdx];
+                if (off < 0 || off + 12L > fileLen) continue;
+                raf.seek(off + 4L);
+                int numTables = raf.readUnsignedShort();
+                raf.skipBytes(6);
+                if (off + 12L + numTables * 16L > fileLen) continue;
+
+                int nameOff = -1;
+                int nameLen = 0;
+                for (int t = 0; t < numTables; t++) {
+                    int tag = raf.readInt();
+                    raf.readInt(); // checksum
+                    int tOff = raf.readInt();
+                    int tLen = raf.readInt();
+                    if (tag == 0x6E616D65) { // 'name'
+                        nameOff = tOff;
+                        nameLen = tLen;
+                        break;
+                    }
+                }
+                if (nameOff < 0 || nameLen < 6 || (long) nameOff + nameLen > fileLen || nameLen > 524288) {
+                    continue;
+                }
+                byte[] nameBytes = new byte[nameLen];
+                raf.seek(nameOff);
+                raf.readFully(nameBytes);
+                parseSfntNameTable(nameBytes, f, faceIdx, idx);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void parseSfntNameTable(byte[] nameBytes, File f, int faceIdx, Map<String, SystemFontFileRef> idx) {
+        ByteBuffer bb = ByteBuffer.wrap(nameBytes).order(ByteOrder.BIG_ENDIAN);
+        int count = bb.getShort(2) & 0xFFFF;
+        int strStorageOff = bb.getShort(4) & 0xFFFF;
+        if (6 + count * 12 > nameBytes.length || strStorageOff > nameBytes.length) return;
+
+        String family = null;
+        String typoFamily = null;
+        String fullName = null;
+        String subfamily = "";
+
+        for (int i = 0; i < count; i++) {
+            int rec = 6 + i * 12;
+            int pid = bb.getShort(rec) & 0xFFFF;
+            int nameId = bb.getShort(rec + 6) & 0xFFFF;
+            if (nameId != 1 && nameId != 2 && nameId != 4 && nameId != 16) continue;
+            int len = bb.getShort(rec + 8) & 0xFFFF;
+            int off = strStorageOff + (bb.getShort(rec + 10) & 0xFFFF);
+            if (off < 0 || off + len > nameBytes.length || len == 0) continue;
+
+            String decoded;
+            if (pid == 3 || pid == 0) {
+                decoded = new String(nameBytes, off, len, StandardCharsets.UTF_16BE).trim();
+            } else if (pid == 1) {
+                decoded = new String(nameBytes, off, len, StandardCharsets.ISO_8859_1).trim();
+            } else {
+                continue;
+            }
+            if (decoded.isEmpty()) continue;
+            if (nameId == 1 && (family == null || pid == 3)) family = decoded;
+            else if (nameId == 2 && (subfamily.isEmpty() || pid == 3)) subfamily = decoded;
+            else if (nameId == 4 && (fullName == null || pid == 3)) fullName = decoded;
+            else if (nameId == 16 && (typoFamily == null || pid == 3)) typoFamily = decoded;
+        }
+
+        String subLower = subfamily.toLowerCase(Locale.ROOT);
+        boolean isReg = subLower.isEmpty() || "regular".equals(subLower) || "normal".equals(subLower)
+                || "book".equals(subLower) || "medium".equals(subLower);
+        SystemFontFileRef ref = new SystemFontFileRef(f, faceIdx, isReg);
+        if (family != null) putFontRef(idx, family, ref);
+        if (typoFamily != null) putFontRef(idx, typoFamily, ref);
+        if (fullName != null) putFontRef(idx, fullName, ref);
+    }
+
+    private static void putFontRef(Map<String, SystemFontFileRef> idx, String rawName, SystemFontFileRef ref) {
+        if (rawName == null || rawName.isEmpty()) return;
+        String[] keys = new String[]{normalizeFontKey(rawName), rawName.trim().toLowerCase(Locale.ROOT)};
+        for (String k : keys) {
+            if (k.isEmpty()) continue;
+            SystemFontFileRef prev = idx.get(k);
+            if (prev == null || (ref.regular && !prev.regular)) {
+                idx.put(k, ref);
+            }
         }
     }
 

@@ -93,14 +93,14 @@ fi
 
 MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 2097152)"
 MEM_MB=$((MEM_KB / 1024))
-MAX_CAP=2048
+MAX_CAP=8192
 case "$(uname -m 2>/dev/null || echo x86_64)" in
   arm*|i?86) MAX_CAP=1024 ;;
 esac
-MAX_MB=$((MEM_MB * 55 / 100))
+MAX_MB=$((MEM_MB * 50 / 100))
 [ "$MAX_MB" -gt "$MAX_CAP" ] && MAX_MB="$MAX_CAP"
 [ "$MAX_MB" -lt 256 ] && MAX_MB=256
-MIN_MB=$((MAX_MB / 2))
+MIN_MB=$((MAX_MB / 4))
 [ "$MIN_MB" -gt 256 ] && MIN_MB=256
 [ "$MIN_MB" -lt 64 ] && MIN_MB=64
 

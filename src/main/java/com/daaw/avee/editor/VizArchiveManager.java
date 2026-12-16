@@ -4,7 +4,9 @@ import com.daaw.avee.Common.tlog;
 import com.daaw.avee.comp.AppPreferences.AppPreferences;
 import com.daaw.avee.comp.Visualizer.CustomScene;
 import com.daaw.avee.comp.Visualizer.Graphic.RendererCore;
+import com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager;
 import com.daaw.avee.comp.Visualizer.IDependencyResourceCounter;
+import java.awt.Font;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -13,7 +15,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -108,6 +112,9 @@ public class VizArchiveManager {
             }
         });
 
+        Map<String, File> systemFontAssets = new LinkedHashMap<>();
+        rewriteSystemFontsInScene(latest, systemFontAssets);
+
         String json = latest.serializePretty();
         Matcher m = LOCAL_PATTERN.matcher(json);
         while (m.find()) {
@@ -123,9 +130,10 @@ public class VizArchiveManager {
 
             byte[] buf = new byte[16384];
             for (String dep : deps) {
-                File asset = resolveDepFile(ws, dep);
+                String cleanDep = UnifiedFontManager.parseFontSpec(dep).basePath;
+                File asset = resolveDepFile(ws, cleanDep);
                 if (asset != null && asset.exists() && asset.isFile()) {
-                    String entryName = dep.startsWith("local:") ? dep.substring("local:".length()) : asset.getName();
+                    String entryName = cleanDep.startsWith("local:") ? cleanDep.substring("local:".length()) : asset.getName();
                     if (!packedNames.add(entryName)) continue;
                     zos.putNextEntry(new ZipEntry(entryName));
                     try (FileInputStream fis = new FileInputStream(asset)) {
@@ -137,8 +145,49 @@ public class VizArchiveManager {
                     zos.closeEntry();
                 }
             }
+            for (Map.Entry<String, File> sysEntry : systemFontAssets.entrySet()) {
+                String entryName = sysEntry.getKey();
+                File sysFile = sysEntry.getValue();
+                if (sysFile == null || !sysFile.isFile() || !packedNames.add(entryName)) continue;
+                zos.putNextEntry(new ZipEntry(entryName));
+                try (FileInputStream fis = new FileInputStream(sysFile)) {
+                    int n;
+                    while ((n = fis.read(buf)) > 0) {
+                        zos.write(buf, 0, n);
+                    }
+                }
+                zos.closeEntry();
+            }
         }
         tlog.d("Saved .viz with " + packedNames.size() + " bundled asset(s) to " + outZip.getAbsolutePath());
+    }
+
+    private static void rewriteSystemFontsInScene(CustomScene scene, Map<String, File> outSystemFontAssets) {
+        if (scene == null) return;
+        for (int ci = 0; ci < scene.getEntryCount(); ci++) {
+            com.daaw.avee.comp.Visualizer.CustomComposition comp = scene.getEntry(ci);
+            if (comp == null) continue;
+            for (int ei = 0; ei < comp.getEntryCount(); ei++) {
+                com.daaw.avee.comp.Visualizer.CustomPropertiesList props = comp.getEntry(ei);
+                if (props == null) continue;
+                String tfVal = props.getPropertyString("typeFace", "");
+                if (tfVal == null || tfVal.isEmpty()) continue;
+                UnifiedFontManager.ParsedSpec parsed = UnifiedFontManager.parseFontSpec(tfVal);
+                if (parsed.basePath.startsWith("system:")) {
+                    String family = parsed.basePath.substring("system:".length()).trim();
+                    File sysFile = UnifiedFontManager.resolveSystemFontFile(family);
+                    if (sysFile != null && sysFile.isFile()) {
+                        String cleanName = sysFile.getName().replaceAll("[^A-Za-z0-9._-]", "_");
+                        if (cleanName.isEmpty()) cleanName = "font.ttf";
+                        outSystemFontAssets.put(cleanName, sysFile);
+                        int ttcIdx = UnifiedFontManager.resolveSystemFontTtcIndex(family);
+                        String newBase = "local:" + cleanName + (ttcIdx > 0 ? ("#" + ttcIdx) : "");
+                        String rewritten = UnifiedFontManager.applyStyleModifier(newBase, parsed.style);
+                        props.putPropertyStringValue("typeFace", rewritten);
+                    }
+                }
+            }
+        }
     }
 
     public static String importLocalAsset(File sourceFile) throws IOException {
@@ -184,13 +233,15 @@ public class VizArchiveManager {
 
     private static File resolveDepFile(File ws, String dep) {
         if (dep == null) return null;
-        if (dep.startsWith("internalres:") || dep.startsWith("composition:")) return null;
-        if (dep.startsWith("local:")) {
-            return new File(ws, dep.substring("local:".length()));
+        String cleanDep = UnifiedFontManager.parseFontSpec(dep).basePath;
+        if (cleanDep.startsWith("internalres:") || cleanDep.startsWith("composition:")
+                || cleanDep.startsWith("system:") || cleanDep.startsWith("internal_")) return null;
+        if (cleanDep.startsWith("local:")) {
+            return new File(ws, cleanDep.substring("local:".length()));
         }
-        File direct = new File(dep);
+        File direct = new File(cleanDep);
         if (direct.exists() && direct.isFile()) return direct;
-        File inWs = new File(ws, new File(dep).getName());
+        File inWs = new File(ws, new File(cleanDep).getName());
         return inWs.exists() ? inWs : null;
     }
 

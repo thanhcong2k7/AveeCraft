@@ -580,28 +580,108 @@ public class UpdateManager {
     }
 
     public static ReleaseInfo fetchLatestRelease(String apiBase, String userAgentVersion) throws IOException {
-        String url = stripTrailingSlash(apiBase) + "/releases?per_page=5";
-        HttpURLConnection conn = openConnection(url, userAgentVersion);
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            throw new IOException("GitHub API returned HTTP " + code);
+        String cleanBase = stripTrailingSlash(apiBase);
+        String url = cleanBase + "/releases?per_page=5";
+        IOException apiErr = null;
+        try {
+            HttpURLConnection conn = openConnection(url, userAgentVersion);
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                String json = readAllUtf8(conn.getInputStream()).trim();
+                JSONObject relObj = null;
+                if (json.startsWith("[")) {
+                    JSONArray arr = new JSONArray(json);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject candidate = arr.getJSONObject(i);
+                        if (!candidate.optBoolean("draft", false)) {
+                            relObj = candidate;
+                            break;
+                        }
+                    }
+                } else if (json.startsWith("{")) {
+                    relObj = new JSONObject(json);
+                }
+                if (relObj == null) return null;
+                return parseReleaseJson(relObj);
+            }
+            String remaining = conn.getHeaderField("X-RateLimit-Remaining");
+            conn.disconnect();
+            String hint = ("0".equals(remaining) && (code == 403 || code == 429))
+                    ? " (GitHub API rate limit exceeded)"
+                    : "";
+            apiErr = new IOException("GitHub API returned HTTP " + code + hint);
+        } catch (IOException ex) {
+            apiErr = ex;
         }
-        String json = readAllUtf8(conn.getInputStream()).trim();
-        JSONObject relObj = null;
-        if (json.startsWith("[")) {
-            JSONArray arr = new JSONArray(json);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject candidate = arr.getJSONObject(i);
-                if (!candidate.optBoolean("draft", false)) {
-                    relObj = candidate;
-                    break;
+
+        String ownerRepo = extractGitHubRepoFromApiBase(cleanBase);
+        if (ownerRepo != null) {
+            try {
+                ReleaseInfo fallback = fetchLatestReleaseViaWebRedirect(ownerRepo, userAgentVersion);
+                if (fallback != null) {
+                    return fallback;
+                }
+            } catch (IOException fallbackErr) {
+                if (apiErr != null) {
+                    throw new IOException(apiErr.getMessage() + "; web fallback failed: " + fallbackErr.getMessage(), apiErr);
+                }
+                throw fallbackErr;
+            }
+        }
+        throw apiErr;
+    }
+
+    static String extractGitHubRepoFromApiBase(String apiBase) {
+        if (apiBase == null) return null;
+        String prefix = "https://api.github.com/repos/";
+        if (!apiBase.startsWith(prefix)) return null;
+        String rest = stripTrailingSlash(apiBase.substring(prefix.length()));
+        int slash = rest.indexOf('/');
+        return (slash > 0 && slash < rest.length() - 1) ? rest : null;
+    }
+
+    static String parseTagFromLatestRedirectUrl(String location) {
+        if (location == null || location.isEmpty()) return null;
+        int idx = location.indexOf("/releases/tag/");
+        if (idx < 0) return null;
+        String tag = location.substring(idx + "/releases/tag/".length());
+        int q = tag.indexOf('?');
+        if (q >= 0) tag = tag.substring(0, q);
+        int hash = tag.indexOf('#');
+        if (hash >= 0) tag = tag.substring(0, hash);
+        tag = stripTrailingSlash(tag).trim();
+        return tag.isEmpty() ? null : tag;
+    }
+
+    private static ReleaseInfo fetchLatestReleaseViaWebRedirect(String ownerRepo, String ver) throws IOException {
+        String latestUrl = "https://github.com/" + ownerRepo + "/releases/latest";
+        URL url = URI.create(latestUrl).toURL();
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
+        conn.setRequestProperty("User-Agent", "AveeCraft/" + (ver != null ? ver : "1.2.101"));
+        try {
+            int code = conn.getResponseCode();
+            String loc = conn.getHeaderField("Location");
+            if (code >= 300 && code < 400 && loc != null) {
+                String tag = parseTagFromLatestRedirectUrl(loc);
+                if (tag != null) {
+                    String dlBase = "https://github.com/" + ownerRepo + "/releases/download/" + tag + "/";
+                    List<ReleaseAsset> assets = new ArrayList<>();
+                    assets.add(new ReleaseAsset("AveeCraft-windows-x64-setup.exe", dlBase + "AveeCraft-windows-x64-setup.exe", -1L));
+                    assets.add(new ReleaseAsset("AveeCraft-windows-x64-standalone.zip", dlBase + "AveeCraft-windows-x64-standalone.zip", -1L));
+                    assets.add(new ReleaseAsset("AveeCraft-linux-x64-standalone.tar.gz", dlBase + "AveeCraft-linux-x64-standalone.tar.gz", -1L));
+                    assets.add(new ReleaseAsset("AveeCraft-linux-amd64.deb", dlBase + "AveeCraft-linux-amd64.deb", -1L));
+                    assets.add(new ReleaseAsset("AveeCraft-linux-arm64.deb", dlBase + "AveeCraft-linux-arm64.deb", -1L));
+                    assets.add(new ReleaseAsset("AveeCraft-linux-armhf.deb", dlBase + "AveeCraft-linux-armhf.deb", -1L));
+                    return new ReleaseInfo(tag, tag, "", "https://github.com/" + ownerRepo + "/releases/tag/" + tag, false, assets);
                 }
             }
-        } else if (json.startsWith("{")) {
-            relObj = new JSONObject(json);
+            throw new IOException("Unexpected status HTTP " + code + " from " + latestUrl);
+        } finally {
+            conn.disconnect();
         }
-        if (relObj == null) return null;
-        return parseReleaseJson(relObj);
     }
 
     public static ReleaseInfo parseReleaseJson(JSONObject obj) {
@@ -637,6 +717,7 @@ public class UpdateManager {
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
             conn.setRequestProperty("User-Agent", "AveeCraft/" + (ver != null ? ver : "1.2.101"));
             int code = conn.getResponseCode();
             if (code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM

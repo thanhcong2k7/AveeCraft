@@ -3000,12 +3000,70 @@ public class EditorVerifier {
             throw new AssertionError("Export parser should return null on invalid/empty input");
         }
 
+        // 4) System font file discovery, workspace import, .viz font bundling (styled local: + system:) & UpdateManager redirect parser
+        java.util.List<String> awtFams = com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.getAwtSystemFontFamilies();
+        if (awtFams.isEmpty()) {
+            throw new AssertionError("getAwtSystemFontFamilies() returned empty");
+        }
+        String physFam = null;
+        File physFontFile = null;
+        for (String fam : awtFams) {
+            File f = com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.resolveSystemFontFile(fam);
+            if (f != null && f.isFile()) {
+                physFam = fam;
+                physFontFile = f;
+                break;
+            }
+        }
+        if (physFam == null || physFontFile == null) {
+            throw new AssertionError("Could not resolve physical font file for any AWT system family");
+        }
+        String importedSysRef = com.daaw.avee.comp.Visualizer.Graphic.UnifiedFontManager.importSystemFontToWorkspace(physFam);
+        if (!importedSysRef.startsWith("local:")) {
+            throw new AssertionError("Expected imported system font ref to start with local:, got: " + importedSysRef);
+        }
+
+        CustomScene vizFontScene = CustomScene.Create();
+        CustomComposition vfc = vizFontScene.createDataEntry();
+        vfc.putChildTypeValue("Composition");
+        CustomPropertiesList tp1 = vfc.createDataEntry();
+        tp1.putChildTypeValue("Text");
+        tp1.putPropertyStringValue("typeFace", localWoffRef + "|bold");
+        CustomPropertiesList tp2 = vfc.createDataEntry();
+        tp2.putChildTypeValue("Text");
+        tp2.putPropertyStringValue("typeFace", "system:" + physFam);
+
+        File vizFontZip = java.nio.file.Files.createTempFile("avee_font_bundle_", ".viz").toFile();
+        vizFontZip.deleteOnExit();
+        VizArchiveManager.saveVizFromWorkspace(vizFontZip, vizFontScene, null,
+                com.daaw.avee.comp.AppPreferences.AppPreferences.getActiveWorkspaceFolder());
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(vizFontZip)) {
+            String woffEntry = localWoffRef.substring("local:".length());
+            String sysEntry = physFontFile.getName().replaceAll("[^A-Za-z0-9._-]", "_");
+            if (zf.getEntry(woffEntry) == null) {
+                throw new AssertionError("Styled local font missing from .viz bundle: " + woffEntry);
+            }
+            if (zf.getEntry(sysEntry) == null) {
+                throw new AssertionError("System font missing from .viz bundle: " + sysEntry);
+            }
+            java.util.zip.ZipEntry sj = zf.getEntry("scene.json");
+            if (sj == null) throw new AssertionError("scene.json missing in .viz");
+            String sjStr = new String(zf.getInputStream(sj).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            if (!sjStr.contains("\"local:" + sysEntry)) {
+                throw new AssertionError("scene.json did not rewrite system:" + physFam + " to local:" + sysEntry);
+            }
+        }
+        String parsedTag = UpdateManager.parseTagFromLatestRedirectUrl("https://github.com/thanhcong2k7/AveeCraft/releases/tag/v1.2.101.4");
+        if (!"v1.2.101.4".equals(parsedTag)) {
+            throw new AssertionError("UpdateManager redirect tag parse mismatch: " + parsedTag);
+        }
+
         int part15GlErr = GL11.glGetError();
         if (part15GlErr != 0) {
             throw new AssertionError("GL error in Part 15 verification: " + part15GlErr);
         }
         System.out.println("Part 15 verification OK (WOFF1/TTC/styles OK, VN NFC=" + litVnNfc
                 + " NFD=" + litVnNfd + ", ZH=" + litZh + ", 一=" + litCjkOne + "/龍=" + litCjkDragon
-                + ", Export type-box parser OK)");
+                + ", sysFonts=" + awtFams.size() + " bundled=" + physFam + ", Export type-box & UpdateManager OK)");
     }
 }
